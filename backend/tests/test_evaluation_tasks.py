@@ -817,6 +817,31 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                 remote.remove.assert_not_awaited()
                 remote.submit.side_effect = None
 
+                # A broken archive must stop fetching the same result and retain the
+                # original job. A replacement activity can resume after the repair.
+                class StopPolling(Exception):
+                    pass
+
+                ticks = iter(range(0, 280, 40))
+                def heartbeat():
+                    if next(ticks, None) is None:
+                        raise StopPolling
+
+                with monkeypatch.context() as m:
+                    from itertools import count
+
+                    m.setattr(orchestration, "time", SimpleNamespace(monotonic=count(0, 40).__next__))
+                    m.setattr(remote, "collect", AsyncMock(side_effect=ValueError("private detail")))
+                    with pytest.raises(StopPolling):
+                        await orchestration.execute(app.state.sessions, settings, retry_id, heartbeat)
+                    assert remote.collect.await_count == 3
+                    remote.remove.assert_not_awaited()
+                    async with app.state.sessions() as session:
+                        paused = await session.get(DatasetExecution, saved_child.id)
+                        assert paused.summary["archive_pending"]
+                        assert "自动归档已暂停" in paused.summary["diagnostic"]
+                        assert "private detail" not in str(paused.summary)
+
                 async with asyncio.timeout(15):
                     await orchestration.execute(app.state.sessions, settings, retry_id)
 
