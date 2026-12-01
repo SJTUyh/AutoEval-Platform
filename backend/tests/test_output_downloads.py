@@ -40,7 +40,8 @@ def test_full_file_redacts_structured_values_across_blocks_and_preserves_tail():
     assert output_downloads.inline_file(b"text" * LIMIT + b"\x00", False)["state"] == "binary"
 
 
-async def test_large_output_persists_after_cleanup_and_rejects_damaged_object(monkeypatch):
+@pytest.mark.parametrize("storage_mode", ["shared", "isolated", "host"])
+async def test_large_output_persists_after_cleanup_and_rejects_damaged_object(monkeypatch, storage_mode):
     run, child = uuid4(), uuid4()
     path = "output/trial/mini-swe-agent.txt"
     raw = (
@@ -76,9 +77,23 @@ async def test_large_output_persists_after_cleanup_and_rejects_damaged_object(mo
         "autoeval.planning.planning_observations.write_manifest",
         lambda _, key, body: objects.update({key: body}),
     )
+    mount = f"/data/autoeval/outputs/{run}/{child}"
+    adapter = SimpleNamespace(debug_storage={"store": 1})
+    if storage_mode != "shared":
+        adapter = SimpleNamespace(job_root=AsyncMock(return_value="/jobs"))
+        if storage_mode == "host":
+            adapter.host_output_path = mount
+
+        def isolated_read(adapter, query, *, owned_root):
+            assert owned_root == "/jobs"
+            assert query.get("output_mount") == (mount if storage_mode == "host" else None)
+            return read(adapter, None, query)
+
+        monkeypatch.setattr("autoeval.planning.debug_storage.read_store", isolated_read)
+
     items = await archive_output_previews(
         settings,
-        SimpleNamespace(debug_storage={"store": 1}),
+        adapter,
         run,
         child,
         [{"path": path, "content": "old preview", "size": len(raw)}],

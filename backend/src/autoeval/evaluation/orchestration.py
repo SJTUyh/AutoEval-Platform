@@ -7,6 +7,8 @@ keeps Temporal concerns in the activity wrapper at the bottom of this file.
 import asyncio
 import hashlib
 import logging
+import time
+import traceback
 import uuid
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -187,6 +189,9 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                 adapters[child.id].debug_storage = storage
         target = await session.get(TargetBinding, inputs["target_id"])
         secret = FileSecretStore(settings.secret_store_path).model_key(target.credential_ref)
+    # A replacement activity rechecks the same recorded job after operator repair.
+    archive_attempts = {}
+    next_archive_at = {}
     while True:
         heartbeat()
         async with sessions() as session:
@@ -222,6 +227,8 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                 child.state = "cancelled"
                 child.finished_at = datetime.now(UTC)
             if child.state not in DATASET_ACTIVE:
+                continue
+            if time.monotonic() < next_archive_at.get(child.id, 0):
                 continue
             if isolated:
                 async with sessions() as session:
@@ -352,16 +359,31 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
             except Exception as exc:  # Isolated jobs retain evidence for retry.
                 if not isolated:
                     raise
-                if not (child.summary or {}).get("archive_pending"):
-                    await update_child(
-                        sessions,
-                        child,
-                        summary={
-                            **(child.summary or {}),
-                            "archive_pending": True,
-                            "archive_error_type": type(exc).__name__,
-                        },
+                from autoeval.planning.planning_observations import OutputArchiveError
+
+                attempt = archive_attempts.get(child.id, 0) + 1
+                archive_attempts[child.id] = attempt
+                paused = isinstance(exc, ValueError) and attempt >= 3
+                delay = min(300, 4 * 2 ** min(attempt - 1, 7))
+                next_archive_at[child.id] = float("inf") if paused else time.monotonic() + delay
+                reason = str(exc) if isinstance(exc, OutputArchiveError) else "采集或校验归档证据失败"
+                action = "自动归档已暂停，修复后可从原作业恢复" if paused else f"{delay} 秒后重试归档"
+                if attempt == 1 or paused:
+                    frames = traceback.extract_tb(exc.__traceback__)
+                    logging.getLogger(__name__).warning(
+                        "Archive failed run=%s child=%s attempt=%s type=%s frames=%s",
+                        run_id, child.id, attempt, type(exc).__name__,
+                        [(f.filename, f.lineno, f.name) for f in frames],
                     )
+                await update_child(
+                    sessions, child,
+                    summary={
+                        **(child.summary or {}),
+                        "archive_pending": True,
+                        "archive_error_type": type(exc).__name__,
+                        "diagnostic": f"执行已结束，{reason}。{action}。",
+                    },
+                )
                 continue
             if state == "failed" and summary is None:
                 remote_reason = getattr(observation, "reason", None)
