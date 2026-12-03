@@ -16,7 +16,7 @@ ROOT = Path(os.environ.get("AE_JOB_ROOT", "/work/autoeval-jobs"))
 
 
 def private_dir(folder):
-    if folder.parent == Path("/var/lib/autoeval/artifacts"):
+    if str(folder.parent) in {"/var/lib/autoeval/artifacts", os.getenv("AE_RETAINED_JOB_ROOT")}:
         return Path("/tmp") / ("autoeval-private-" + folder.name)
     return folder
 
@@ -368,7 +368,8 @@ def main():
                     secret_path = private_dir(folder) / "credential.json"
                     if secret_path.parent != folder:
                         secret_path.parent.mkdir(mode=0o700)
-                        (ROOT / (".submitted-" + key)).touch(mode=0o600, exist_ok=True)
+                        if str(ROOT) != os.getenv("AE_RETAINED_JOB_ROOT"):
+                            (ROOT / (".submitted-" + key)).touch(mode=0o600, exist_ok=True)
                     raw = credential.encode()
                     atomic_json(
                         folder / ".redaction.json",
@@ -453,13 +454,7 @@ def main():
                     (private_dir(folder) / name).unlink(missing_ok=True)
                 private_dir(folder).rmdir()
             for path in folder.iterdir():
-                if retained and path.name in {
-                    "tool.log",
-                    "output.log",
-                    "result.json",
-                    "progress.json",
-                    ".redaction.json",
-                }:
+                if retained:
                     continue
                 if path.name not in {".lock", "cleanup.json"}:
                     if path.is_dir():

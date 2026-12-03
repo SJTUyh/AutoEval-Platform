@@ -47,6 +47,8 @@ from autoeval.planning.output_mount import job_output_path
 from autoeval.planning.planning_transport import (
     HarborDaemonUnavailable,
     NodeEnvironmentUnavailable,
+    PlanningDocker,
+    PlanningRemoteContainer,
     RecordedContainerMissing,
     execution_template,
     isolated_transport,
@@ -185,6 +187,11 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
             storage = resource_for_task(frozen["resource"], child.task_id).get("debug_storage")
             if storage:
                 adapters[child.id].debug_storage = storage
+        from autoeval.evaluation.workspace_archive import save_launch
+
+        for child in initial_children:
+            if child.launch_sha256 and isinstance(adapters[child.id], (PlanningRemoteContainer, PlanningDocker)):
+                await keep_heartbeat(heartbeat, asyncio.to_thread(save_launch, settings, run_id, child))
         target = await session.get(TargetBinding, inputs["target_id"])
         secret = FileSecretStore(settings.secret_store_path).model_key(target.credential_ref)
     while True:
@@ -349,6 +356,11 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                     heartbeat,
                     reason=getattr(observation, "reason", None),
                 )
+                from autoeval.evaluation.workspace_archive import preserve_workspace
+
+                await keep_heartbeat(heartbeat, preserve_workspace(
+                    sessions, settings, run_id, child, adapter, (secret, child_secret)
+                ))
             except Exception as exc:  # Isolated jobs retain evidence for retry.
                 if not isolated:
                     raise
@@ -391,7 +403,9 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
             not cleanup_pending
             or not (round_id or getattr(settings, "evaluation_follow_up_enabled", False))
         ):
-            if round_id:
+            if round_id and frozen.get("task_type") == "performance":
+                await finish(sessions, settings, run_id, frozen, children, cancelled, round_id=round_id)
+            elif round_id:
                 from autoeval.evaluation.resume_finish import finish_round
 
                 await finish_round(
@@ -413,6 +427,20 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                 if current_run.cancel_requested_at is not None:
                     cancelled = True
                     break
+                if current and current.operation == "job_retry" and not isolated:
+                    pinned = resource_for_task(frozen["resource"], child.task_id).get("planning_container")
+                    if not getattr(adapter, "image_id", None) or pinned != [adapter.container_id, adapter.image_id]:
+                        stored = await session.get_one(type(child), child.id, with_for_update=True)
+                        stored.state = "failed"
+                        stored.finished_at = datetime.now(UTC)
+                        stored.summary = {"reason": "resource_changed", "dispatch_reconciled": True}
+                        continue
+                if child.launch_sha256 and child.launch_sha256 != digest(child.payload):
+                    stored = await session.get_one(type(child), child.id, with_for_update=True)
+                    stored.state = "failed"
+                    stored.finished_at = datetime.now(UTC)
+                    stored.summary = {"reason": "frozen_inputs_missing", "dispatch_reconciled": True}
+                    continue
                 if round_id:
                     blocker = await follow_up_target_blocker(session, settings, frozen)
                     blocker = blocker or await follow_up_budget_blocker(
@@ -445,6 +473,7 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                             resource_id=uuid.UUID(child.payload["assigned_resource_id"]),
                             template=child.payload["execution_template"],
                             state="creating",
+                            host_output_path=job_output_path(run_id, child.id),
                         )
                     )
                 stored.state = "submitting"
@@ -850,11 +879,18 @@ def gpqa_report_summary(summary, unified, task):
     }
 
 
-async def finish(sessions, settings, run_id, frozen, children, cancelled):
+async def finish(sessions, settings, run_id, frozen, children, cancelled, *, round_id=None):
     from autoeval.evaluation.models import EvaluationReport
 
     async with sessions() as session, session.begin():
         run = await session.get(EvaluationRun, run_id, with_for_update=True)
+        current = None
+        if round_id:
+            current = await session.scalar(select(ExecutionRound).where(ExecutionRound.run_id == run_id)
+                                           .order_by(ExecutionRound.number.desc()).limit(1))
+            if current is None or current.id != round_id or current.state in RUN_TERMINAL:
+                return
+            cancelled = cancelled or run.cancel_requested_at is not None
         datasets = [child_view(child) for child in children]
         for dataset in datasets:
             dataset["summary"] = report_summary(dataset["summary"])
@@ -916,6 +952,8 @@ async def finish(sessions, settings, run_id, frozen, children, cancelled):
                     },
                 },
             )
+        if current:
+            result["round"] = current.number
         key = f"planned-reports/{run_id}/{digest(result)}.json"
         await asyncio.to_thread(write_manifest, settings, key, canonical_manifest(result))
         session.add(
@@ -924,9 +962,27 @@ async def finish(sessions, settings, run_id, frozen, children, cancelled):
             )
         )
         if single_gpqa or performance:
+            version = number = 1
+            if current:
+                previous = await session.scalar(select(EvaluationReport).where(
+                    EvaluationReport.run_id == run_id, EvaluationReport.is_current
+                ))
+                number = current.number
+                if previous:
+                    previous.is_current = False
+                    version = previous.version + 1
+                    await session.flush()
+                current.state = (
+                    "cancelled" if cancelled else
+                    "completed" if children[0].state == "succeeded" else "failed"
+                )
+                if cancelled:
+                    current.cancel_requested_at = run.cancel_requested_at
+                    current.cancelled_at = datetime.now(UTC)
             session.add(
                 EvaluationReport(
                     run_id=run_id,
+                    version=version, execution_round=number,
                     validity=result["validity"],
                     snapshot_sha256=digest(frozen),
                     summary=result["summary"],

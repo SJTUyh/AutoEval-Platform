@@ -8,12 +8,12 @@ type Round = {
   cancel_requested_at?: string | null;
   cancelled_at?: string | null;
   report_id: string | null;
-  target?: { dataset_key?: string; sample_id?: string; cases?: {dataset_key: string; sample_id: string}[] };
+  target?: { job_id?: string; dataset_key?: string; sample_id?: string; cases?: {dataset_key: string; sample_id: string}[] };
   shards?: { id: string; dataset: string; state: string; summary?: { cleanup_pending?: boolean } }[];
 };
 
 const operations: Record<string, string> = {
-  initial: "首次执行", resume: "续跑测评", case_retry: "单 Case 重试",
+  job_retry: "按作业重试", initial: "首次执行", resume: "续跑测评", case_retry: "单 Case 重试",
 };
 const states: Record<string, string> = {
   queued: "排队中", running: "执行中", completed: "已完成", cancelled: "已取消",
@@ -45,6 +45,7 @@ export function ExecutionRounds({ runId, state, selectJob }: { runId: string; st
       {round.target?.cases && <details><summary>重试 {round.target.cases.length} 个样本</summary>
         <ul className="retry-case-list">{round.target.cases.map(row => <li key={JSON.stringify([row.dataset_key, row.sample_id])}>{row.dataset_key} · {row.sample_id}</li>)}</ul>
       </details>}
+      {round.target?.job_id && <p>来源作业 {round.target.job_id}</p>}
       {round.target?.sample_id && <p>{round.target.dataset_key} · {round.target.sample_id}</p>}
       {round.cancel_requested_at && <p>请求取消于 {new Date(round.cancel_requested_at).toLocaleString()}</p>}
       {round.cancelled_at && <p>确认取消于 {new Date(round.cancelled_at).toLocaleString()}</p>}

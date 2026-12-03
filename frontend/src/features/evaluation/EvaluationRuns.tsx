@@ -32,7 +32,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
     caseSection.current?.focus({ preventScroll: true });
     caseSection.current?.scrollIntoView({ block: "start" });
   }
-  const [followUp, setFollowUp] = useState<{ runId: string; target?: CaseTarget; cases?: CaseTarget[] }>();
+  const [followUp, setFollowUp] = useState<{ runId: string; jobId?: string; target?: CaseTarget; cases?: CaseTarget[] }>();
   const configs = useOptions<Config>("/test-configs", allowSubmit);
   const targets = useOptions<Target>("/target-bindings", allowSubmit);
   const docker = useOptions<Resource>("/resources", allowSubmit);
@@ -139,6 +139,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
   const detailTabs = ["运行概览", "执行日志", "测评产物", "监控快照", "配置快照"];
   const jobOutput = detail && <ExecutorFiles key={detail.id} runId={detail.id} currentRound={detail.current_round}
     active={!terminal(detail.state)} logs={activeTab === "执行日志"} debug={debugEnabled}
+    onRetry={detail.job_retry_enabled && terminal(detail.state) ? jobId => setFollowUp({ runId: detail.id, jobId }) : undefined}
     selection={selectedJob} select={selectJob} datasets={[...new Set(detail.datasets?.map(d => d.dataset))]}
     legacy={!detail.snapshot?.dataset_configurations?.length} />;
 
@@ -278,7 +279,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
             jobOutput
           ) : activeTab === "执行日志" ? (
             <>
-            {detail.follow_up_enabled && <ExecutionRounds key={`rounds-${detail.id}`} runId={detail.id} state={detail.state} selectJob={showShardLog} />}
+            {(detail.follow_up_enabled || detail.job_retry_enabled) && <ExecutionRounds key={`rounds-${detail.id}`} runId={detail.id} state={detail.state} selectJob={showShardLog} />}
             <div ref={logSection} tabIndex={-1}>{jobOutput}</div>
             <div className="detail-bottom-meta"><span data-testid="cleanup-state">资源清理：{cleanupStatus(detail.cleanup.state).label}</span>{["failed", "not_scheduled"].includes(detail.cleanup.state) && detail.report && <button disabled={busy} onClick={() => void action("cleanup")}>重试资源清理</button>}<ManagementDrawer title="任务标识与归档记录"><h3>状态记录</h3><ol>{detail.events?.map((event) => <li key={event.seq}>{time(event.created_at)} · {({ results_recovered: "结果恢复完成（未重跑）", accepted: "已接收", queued: "排队", preparing: "准备环境", running: "开始执行", aggregating: "汇总结果", completed: "执行完成", failed: "执行失败", cancelled: "取消确认", cancelling: "取消中", execution_unresolved: "结果待查证", execution_cleaned: "清理确认", execution_cleanup_pending: "等待清理" } as Record<string, string>)[event.type] || "状态变更"}</li>)}</ol><p>运行 ID：{detail.id}</p><CopyIdentifier value={detail.id} /><p>清理尝试：{detail.cleanup.attempt_count} 次</p><p data-testid="evaluation-validity">历史报告状态：{detail.report?.validity || "未归档"}</p><p>历史摘要不代表当前证据完整，成绩以报告核验结果为准。</p><pre className="snapshot" data-testid="evaluation-summary">{JSON.stringify(detail.report?.summary || {}, null, 2)}</pre></ManagementDrawer></div>
             </>
@@ -361,12 +362,13 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
         </article>
       )}
       {followUp && <FollowUpConfirmation
-        key={JSON.stringify([followUp.runId, followUp.target, followUp.cases])} {...followUp}
+        key={JSON.stringify([followUp.runId, followUp.jobId, followUp.target, followUp.cases])} {...followUp}
         onClose={() => setFollowUp(undefined)} onAccepted={() => {
           const acceptedRun = followUp.runId;
           setFollowUp(undefined);
           setMessage("执行请求已受理，任务详情将显示本轮状态。");
           if (runId === acceptedRun) {
+            if (followUp.jobId) selectJob("");
             void apiGet<RunDetail>(`/evaluation-tasks/${encodeURIComponent(acceptedRun)}`)
               .then(setDetail).catch(() => { setDetail(null); });
           }

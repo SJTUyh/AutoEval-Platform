@@ -2639,6 +2639,133 @@
         }
       }
     },
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/jobs/{job_id}/retry-preview": {
+      "get": {
+        "tags": [
+          "evaluation tasks"
+        ],
+        "summary": "Job Retry Preview",
+        "operationId": "job_retry_preview_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__retry_preview_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_FollowUpPreview_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/jobs/{job_id}/retry": {
+      "post": {
+        "tags": [
+          "evaluation tasks"
+        ],
+        "summary": "Retry Job",
+        "operationId": "retry_job_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__retry_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FollowUpConfirmation"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_FollowUpAccepted_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/autoeval/v1/evaluation-tasks/{run_id}/resume-preview": {
       "get": {
         "tags": [
@@ -3178,7 +3305,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Envelope_TaskEnvironmentFields_"
+                  "$ref": "#/components/schemas/Envelope_TaskDetailView_"
                 }
               }
             }
@@ -7222,6 +7349,16 @@
       },
       "BatchCasePreview": {
         "properties": {
+          "job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReplayJob"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "source_round": {
             "type": "integer",
             "title": "Source Round"
@@ -9064,10 +9201,10 @@
         ],
         "title": "Envelope[SubmittedRun]"
       },
-      "Envelope_TaskEnvironmentFields_": {
+      "Envelope_TaskDetailView_": {
         "properties": {
           "data": {
-            "$ref": "#/components/schemas/TaskEnvironmentFields"
+            "$ref": "#/components/schemas/TaskDetailView"
           },
           "request_id": {
             "type": "string",
@@ -9079,7 +9216,7 @@
           "data",
           "request_id"
         ],
-        "title": "Envelope[TaskEnvironmentFields]"
+        "title": "Envelope[TaskDetailView]"
       },
       "Envelope_TaskRoundsView_": {
         "properties": {
@@ -9471,6 +9608,11 @@
             "const": "directory",
             "title": "State"
           },
+          "partial": {
+            "type": "boolean",
+            "title": "Partial",
+            "default": false
+          },
           "archived": {
             "anyOf": [
               {
@@ -9543,8 +9685,8 @@
               "binary",
               "pending",
               "removed",
+              "partial",
               "missing_file",
-              "not_archived",
               "unverified",
               "unavailable",
               "wrong_storage",
@@ -9769,6 +9911,16 @@
       },
       "FollowUpPreview": {
         "properties": {
+          "job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReplayJob"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "source_round": {
             "type": "integer",
             "title": "Source Round"
@@ -11317,6 +11469,39 @@
         ],
         "title": "RegisteredDataset"
       },
+      "ReplayJob": {
+        "properties": {
+          "job_round": {
+            "type": "integer",
+            "title": "Job Round"
+          },
+          "dataset": {
+            "type": "string",
+            "title": "Dataset"
+          },
+          "tool_revision": {
+            "type": "string",
+            "title": "Tool Revision"
+          },
+          "payload_sha256": {
+            "type": "string",
+            "title": "Payload Sha256"
+          },
+          "metered": {
+            "type": "boolean",
+            "title": "Metered"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_round",
+          "dataset",
+          "tool_revision",
+          "payload_sha256",
+          "metered"
+        ],
+        "title": "ReplayJob"
+      },
       "ReportFilters": {
         "properties": {
           "models": {
@@ -12235,6 +12420,25 @@
           "remote_model"
         ],
         "title": "TargetInput"
+      },
+      "TaskDetailView": {
+        "properties": {
+          "job_environments": {
+            "items": {
+              "$ref": "#/components/schemas/JobEnvironmentView"
+            },
+            "type": "array",
+            "title": "Job Environments"
+          },
+          "job_retry_enabled": {
+            "type": "boolean",
+            "title": "Job Retry Enabled",
+            "default": false
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "title": "TaskDetailView"
       },
       "TaskEnvironmentFields": {
         "properties": {

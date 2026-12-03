@@ -10,11 +10,11 @@ type Attempt = Schema["JobAttempt"];
 type Result = Schema["ExecutorDirectory"] | Schema["OutputPreview"] | Schema["ExecutorFileStatus"];
 
 const messages: Record<string, string> = {
+  partial: "已核实历史输出目录，缺少原作业的脱敏信息，无法预览剩余文件。",
   pending: "尚未生成文件", removed: "作业现场已清理", missing_file: "文件已移动或删除，请刷新目录",
   unverified: "没有可核验的作业现场", unavailable: "执行器暂时不可连接",
   wrong_storage: "当前挂载与任务记录不一致", binary: "二进制文件，仅展示元信息",
   protected: "无法安全预览此文件",
-  not_archived: "归档仅保存了文件信息，作业现场也没有可读取的正文。",
 };
 
 type FileEntry = Schema["ExecutorEntry"];
@@ -138,6 +138,7 @@ function Browser({ base, debugBase, interval }: { base: string; debugBase?: stri
       <button className="executor-icon-button" aria-label="刷新文件" title="刷新文件" onClick={() => refresh(v => v + 1)}><RefreshCw size={16} /></button>
     </div>
     <ReadStatus read={listing} />
+    {result?.state === "directory" && result.partial && <p role="status">{result.archived ? "仅找到部分归档文件，完整作业目录尚未核实。" : "历史现场缺少脱敏记录，仅显示可核验的文件数量、大小及修改时间。"}</p>}
     <div ref={workspace} className={`executor-file-workspace${previewOpen ? " with-preview" : ""}`}>
       <div className="executor-list-pane">
         {!outputs && <div className="executor-directory-path">
@@ -218,10 +219,11 @@ function LiveLog({ base, active }: { base: string; active: boolean }) {
 
 type OutputProps = {
   runId: string; currentRound?: number; active: boolean; logs: boolean; debug: boolean;
+  onRetry?: (jobId: string) => void;
   selection: string; select: (id: string) => void; datasets: string[]; legacy: boolean;
 };
 
-export function ExecutorFiles({ runId, currentRound, active, logs, debug, selection, select, datasets, legacy }: OutputProps) {
+export function ExecutorFiles({ runId, currentRound, active, logs, debug, onRetry, selection, select, datasets, legacy }: OutputProps) {
   const base = "/evaluation-tasks/" + encodeURIComponent(runId);
   const [revision, refresh] = useState(0);
   const read = useJobRead<Attempt[]>(base + "/jobs", active ? 5000 : 0, revision + ":" + currentRound);
@@ -236,6 +238,7 @@ export function ExecutorFiles({ runId, currentRound, active, logs, debug, select
         {!selected && <option value="">第 {latest} 轮 · 暂无执行作业</option>}
         {attempts.map(row => <option key={row.id} value={row.id}>第 {row.round} 轮 · {row.dataset} · {row.id.slice(0, 8)}</option>)}
       </select></label>}
+      {!logs && onRetry && selected && <button type="button" onClick={() => onRetry(selected.id)}>按此作业重试</button>}
       <button className="executor-icon-button" aria-label="刷新作业列表" title="刷新作业列表" onClick={() => refresh(v => v + 1)}><RefreshCw size={16} /></button>
     </div>
     <ReadStatus read={read} />
