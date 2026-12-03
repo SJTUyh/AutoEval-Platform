@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     s3_secret_key: SecretStr = SecretStr("local-development-only")
     dependency_timeout_seconds: float = 3.0
     poll_seconds: float = 5.0
+    preflight_host_concurrency: int = Field(default=2, ge=1, le=2)
     secret_store_path: Path = Path(".secrets")
     unified_fixture_config: Path | None = None
     aisbench_monitor_config: Path | None = None

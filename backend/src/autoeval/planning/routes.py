@@ -62,7 +62,18 @@ class JobAccepted(BaseModel):
     result: dict | None = None
 
 
+class PreflightQueue(BaseModel):
+    reason: Literal[
+        "awaiting_worker", "host_capacity", "matching_check", "worker_offline", "cleanup_pending"
+    ]
+    worker_online: bool | None = None
+    host_in_use: int | None = None
+    host_limit: int | None = None
+
+
 class JobStatus(BaseModel):
+    started_at: datetime | None = None
+    queue: PreflightQueue | None = None
     id: str
     kind: str
     state: str
@@ -516,6 +527,10 @@ async def enqueue(kind, payload, request):
         job = PlanningJob(kind=kind, payload=payload)
         session.add(job)
         await session.flush()
+        if kind == "preflight":
+            from autoeval.planning.preflight_slots import register_preflight_waiter
+
+            await register_preflight_waiter(session, job)
         return envelope({"id": str(job.id), "state": "pending"}, request)
 
 
@@ -569,6 +584,11 @@ async def job_status(job_id: uuid.UUID, request: Request):
         if row is None:
             raise HTTPException(404, "Planning job not found")
         result = row.result
+        preflight = {}
+        if row.kind == "preflight":
+            from autoeval.planning.preflight_status import preflight_status
+
+            preflight = await preflight_status(session, row, request.app.state.settings)
         if row.kind == "probe" and row.state == "pending":
             from autoeval.planning.probe_dispatch import consumer_ready
 
@@ -584,6 +604,7 @@ async def job_status(job_id: uuid.UUID, request: Request):
                 "kind": row.kind,
                 "state": row.state,
                 "result": result,
+                **preflight,
                 "cancel_requested": row.cancel_requested,
                 "created_at": row.created_at.isoformat(),
                 "updated_at": row.updated_at.isoformat(),
@@ -716,12 +737,25 @@ async def cancel_job(job_id: uuid.UUID, request: Request):
             raise HTTPException(404, "Planning job not found")
         if row.state in {"pending", "running", "unresolved"}:
             row.cancel_requested = True
-            if row.kind == "probe" and row.state == "pending":
+            if row.kind in {"preflight", "probe"} and row.state == "pending":
                 # Exclude a concurrent worker before confirming that no remote submit occurred.
                 idle = await session.scalar(
                     text("SELECT pg_try_advisory_xact_lock(hashtext(:key))"),
                     {"key": "planning:" + str(job_id)},
                 )
+                if idle and row.kind == "preflight":
+                    from autoeval.planning.models import PreflightSlot
+                    from autoeval.planning.preflight_slots import discard_waiters
+
+                    occupied = await session.scalar(
+                        select(PreflightSlot.owner_id)
+                        .where(PreflightSlot.job_id == job_id, PreflightSlot.occupied.is_(True))
+                        .limit(1)
+                    )
+                    if occupied is None:
+                        await discard_waiters(session, job_id)
+                    else:
+                        idle = False
                 if idle:
                     row.state = "cancelled"
                     row.updated_at = datetime.now(UTC)

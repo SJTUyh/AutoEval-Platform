@@ -4,14 +4,16 @@ import "./PerformanceTaskForm.css";
 import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
 import { ModelServices } from "../resources/ModelServices";
 import { serviceLabel } from "../resources/serviceKind";
-import { apiGet, apiPost } from "../../shared/api";
+import { apiPost } from "../../shared/api";
+import { usePlanningJobStatus } from "./usePlanningJobStatus";
+import { PreflightStatus, type PreflightStatusFields } from "./PreflightStatus";
+import type { PreflightProgress } from "./PreflightNodes";
 import { useOptions } from "../evaluation/hooks";
 import type { Resource, Target } from "../evaluation/types";
 
 type Props = { poolRevision: number; onManagePool: (add?: boolean) => void };
-type Check = {
-  id: string; state: string;
-  result?: { execution_ready?: boolean; preflight_valid_until?: string; reason?: string;
+type Check = PreflightStatusFields & {
+  result?: { preflight_progress?: PreflightProgress; execution_ready?: boolean; preflight_valid_until?: string; reason?: string;
     blocking_reasons?: string[]; dataset_checks?: { blocking_reasons: string[] }[] };
 };
 
@@ -69,16 +71,7 @@ export function PerformanceTaskForm({ poolRevision, onManagePool }: Props) {
   currentBody.current = body;
   useEffect(() => { setCheck(null); setVerifiedBody(""); setMessage(""); }, [body]);
   const checking = !!check && ["running", "pending"].includes(check.state);
-  useEffect(() => {
-    if (!check || !checking) return;
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      apiGet<Check>(`/planning/probes/${check.id}`, controller.signal)
-        .then(value => { if (!controller.signal.aborted) setCheck(value); })
-        .catch(() => { if (!controller.signal.aborted) { setMessage("无法读取预检进度，请重新检查。"); setCheck(null); } });
-    }, 1000);
-    return () => { clearTimeout(timer); controller.abort(); };
-  }, [check, checking]);
+  const read = usePlanningJobStatus(check, setCheck);
   const until = check?.result?.preflight_valid_until;
   useEffect(() => {
     if (!until) return;
@@ -105,7 +98,7 @@ export function PerformanceTaskForm({ poolRevision, onManagePool }: Props) {
     } catch (error) { setMessage(error instanceof Error ? error.message : "请求失败，请重试。"); }
     finally { setBusy(false); }
   }
-  const status = checking ? "正在检查执行环境…" : ready ? "环境检查通过"
+  const status = check?.state === "pending" ? "环境预检排队中" : checking ? "正在检查执行环境…" : ready ? "环境检查通过"
     : check ? ["环境检查未通过", check.result?.reason, ...(check.result?.blocking_reasons || []),
         ...(check.result?.dataset_checks || []).flatMap(row => row.blocking_reasons)].filter(Boolean).join(" · ")
     : !target || !resource ? "选择模型服务和 SSH 节点后可进行预检" : "请先完成环境预检";
@@ -171,6 +164,7 @@ export function PerformanceTaskForm({ poolRevision, onManagePool }: Props) {
     <div className="pf-footer">
       <div className="pf-feedback">
         <p role="status" className={ready ? "pf-ready" : undefined}>{ready ? <CircleCheck size={17} /> : <ShieldCheck size={17} />}{status}</p>
+        {check && <div className="preflight-summary"><PreflightStatus job={check} read={read} /></div>}
         {message && <p role="alert">{message}</p>}
       </div>
       <div className="pf-actions">
