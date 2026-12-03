@@ -424,9 +424,9 @@ async def test_performance_submission_and_report_catalog_postgres(tmp_path, monk
                 )
                 monkeypatch.setattr(
                     "autoeval.reporting.report_integrity.read_manifest",
-                    lambda _, row: json.loads(objects[row.object_key]),
+                    lambda _, row, **kwargs: json.loads(objects[row.object_key]),
                 )
-                monkeypatch.setattr(performance, "check_files", lambda *_: True)
+                monkeypatch.setattr(performance, "check_files", lambda *_, **kwargs: True)
                 await orchestration.finish(
                     sessions, settings, run, snap.canonical_body, [child], False
                 )
