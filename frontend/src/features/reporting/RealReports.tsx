@@ -1,3 +1,4 @@
+import { UpdatedTime } from "../../shared/ui/UpdatedTime";
 import { formatAccuracy } from "../../shared/format";
 import { validityLabels } from "../../shared/status";
 import { ListPagination } from "../../shared/ui/ListPagination";
@@ -79,7 +80,7 @@ function CatalogRow({ row, busy, open, review }: {
       </td>
       <td>{row.created_by_name || "—"}</td>
       <td><time dateTime={row.created_at}>{new Date(row.created_at).toLocaleString("zh-CN")}</time></td>
-      <td><time dateTime={row.updated_at}>{new Date(row.updated_at).toLocaleString("zh-CN")}</time></td>
+      <td><UpdatedTime updatedAt={row.updated_at} reviewedAt={row.reviewed_at} createdAt={row.created_at} /></td>
       <td>
         <div className="report-actions">
           <button className="run-report-action" onClick={() => open(row.id)}>查看报告</button>

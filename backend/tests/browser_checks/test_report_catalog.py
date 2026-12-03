@@ -46,6 +46,8 @@ def test_catalog_scores_and_history_actions(browser_page):
                 },
             }
         )
+    records[1]["updated_at"] = "2026-12-01T01:00:00Z"
+    records[2].update(updated_at="invalid", reviewed_at="2026-12-01T02:00:00Z")
     decisions = []
 
     def respond(route):
@@ -67,6 +69,10 @@ def test_catalog_scores_and_history_actions(browser_page):
     page.goto(url + "/#reports")
     rows = page.locator(".reports-table tbody tr")
     expect(rows).to_have_count(5)
+    updates = rows.locator("td:nth-last-child(2) time")
+    for index, field in [(0, "created_at"), (1, "updated_at"), (2, "reviewed_at")]:
+        expect(updates.nth(index)).to_have_attribute("datetime", records[index][field])
+    expect(page.locator(".reports-table")).not_to_contain_text("Invalid Date")
     expect(rows.locator(".report-model small")).to_have_text(["DeepSWE"] * 5)
     expect(rows.locator(".report-coverage > span")).to_have_text(
         ["成功 0/5", "成功 5/5", "成功 0/0", "成功 2/5", "成功 5/5"]

@@ -1,3 +1,4 @@
+import { UpdatedTime } from "../../shared/ui/UpdatedTime";
 import { TableWrap } from "../../shared/ui/TableWrap";
 import { formatAccuracy, formatDuration } from "../../shared/format";
 import { ExecutorFiles } from "./ExecutorFiles";
@@ -232,7 +233,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
                     : <span className="run-report-empty">未生成</span>}</td>
                   <td>{row.created_by_name || "—"}</td>
                   <td>{time(row.created_at)}</td>
-                  <td>{time(row.updated_at)}</td>
+                  <td><UpdatedTime updatedAt={row.updated_at} createdAt={row.created_at} /></td>
                   <td><a className="link" href={runLink(row.id)}>查看</a>{" "}
                     {row.follow_up_enabled && row.state === "cancelled" && <button className="link" type="button" onClick={() => setFollowUp({ runId: row.id })}>续跑测评</button>}</td>
                 </tr>)}</tbody>
