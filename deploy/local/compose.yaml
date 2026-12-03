@@ -4,6 +4,7 @@ x-backend: &backend
     context: ../..
     dockerfile: deploy/local/backend.Dockerfile
   environment: &environment
+    AE_PREFLIGHT_HOST_CONCURRENCY: ${AE_PREFLIGHT_HOST_CONCURRENCY:-2}
     AE_DATABASE_URL: postgresql+asyncpg://autoeval:${AE_DB_PASSWORD:?Set AE_DB_PASSWORD}@postgres:5432/autoeval
     AE_TEMPORAL_ADDRESS: temporal:7233
     AE_S3_ENDPOINT: http://storage:9000

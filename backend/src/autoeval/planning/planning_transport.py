@@ -618,7 +618,6 @@ class IsolatedPlanningContainer(PlanningRemoteContainer):
 
     host_output_path = None
     output_probe = False
-    output_prepared = False
 
     def __init__(self, connection, owner, template):
         self.owner = str(__import__("uuid").UUID(str(owner)))
@@ -710,7 +709,6 @@ else:
                     uid_gid = identity.split(":")
                     if len(uid_gid) != 2 or not all(i.isdecimal() for i in uid_gid):
                         raise NodeEnvironmentUnavailable("output_directory_unavailable")
-                    self.output_prepared = True
                     argv += ["--mount", f"type=bind,src={path},dst={path}",
                              "--env", "AE_JOB_OUTPUT_DIR=" + path]
                     if not self.output_probe:
@@ -940,7 +938,9 @@ finally:
                 self.control.command(client, [helper, "remove", self.owner])
                 if self.template.get("shared_trial_workdir"):
                     self._shared_workdir_command(client, "remove")
-            if self.output_probe and (row or self.output_prepared):
+            # A recovered worker can observe a removed container before the host
+            # directory cleanup has finished. The host command checks ownership.
+            if self.output_probe and self.host_output_path:
                 self.control.command(client, output_mount.host_command(self.host_output_path, "remove-probe"))
             return True
 

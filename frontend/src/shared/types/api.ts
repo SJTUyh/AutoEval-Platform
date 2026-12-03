@@ -3288,6 +3288,9 @@ export interface components {
         };
         /** JobStatus */
         JobStatus: {
+            /** Started At */
+            started_at?: string | null;
+            queue?: components["schemas"]["PreflightQueue"] | null;
             /** Id */
             id: string;
             /** Kind */
@@ -3628,6 +3631,20 @@ export interface components {
             manifests: components["schemas"]["ManifestOption"][];
             /** Curves */
             curves: components["schemas"]["CurveOption"][];
+        };
+        /** PreflightQueue */
+        PreflightQueue: {
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "awaiting_worker" | "host_capacity" | "matching_check" | "worker_offline" | "cleanup_pending";
+            /** Worker Online */
+            worker_online?: boolean | null;
+            /** Host In Use */
+            host_in_use?: number | null;
+            /** Host Limit */
+            host_limit?: number | null;
         };
         /** ProbeInput */
         ProbeInput: {

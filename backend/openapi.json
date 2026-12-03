@@ -10312,6 +10312,28 @@
       },
       "JobStatus": {
         "properties": {
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "queue": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreflightQueue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "type": "string",
             "title": "Id"
@@ -11233,6 +11255,59 @@
           "curves"
         ],
         "title": "PlanningOptions"
+      },
+      "PreflightQueue": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "enum": [
+              "awaiting_worker",
+              "host_capacity",
+              "matching_check",
+              "worker_offline",
+              "cleanup_pending"
+            ],
+            "title": "Reason"
+          },
+          "worker_online": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worker Online"
+          },
+          "host_in_use": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host In Use"
+          },
+          "host_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host Limit"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "PreflightQueue"
       },
       "ProbeInput": {
         "properties": {

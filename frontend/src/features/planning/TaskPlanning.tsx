@@ -15,7 +15,8 @@ import { ApiError, apiGet, apiGetPage, apiPost } from "../../shared/api";
 import type { Resource, Target } from "../evaluation/types";
 import type { components } from "../../shared/types/api";
 import { useOptions } from "../evaluation/hooks";
-import { usePolling } from "../../shared/hooks/usePolling";
+import { usePlanningJobStatus } from "./usePlanningJobStatus";
+import { PreflightStatus, type PreflightStatusFields } from "./PreflightStatus";
 import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
 import { StandardInputs, missingLabel, useRepositoryTags } from "../catalog/StandardInputs";
 import { ExecutionBindings } from "../catalog/ExecutionBindings";
@@ -54,7 +55,7 @@ const preflightReasons: Record<string, string> = {
 };
 const describePreflight = (reasons: string[]) =>
   reasons.map(reason => preflightReasons[reason] ?? reason).join("；");
-type Job = { id: string; state: string; created_at?: string; updated_at?: string; result?: { preflight_valid_until?: string; preflight_progress?: PreflightProgress; progress?: { stage: string; current_concurrency?: number | null; completed_levels: number; total_levels: number; observed_at?: string } | null; report?: Report; throughput_profile_id?: string; reason?: string; dispatch_blocked?: boolean; remote_check?: { state: string; checked_at: string }; execution_ready?: boolean; supported_datasets?: string[]; blocking_reasons?: string[]; dataset_checks?: DatasetCheck[]; tool_versions?: Record<string, { expected: string; actual: string | null }> } };
+type Job = PreflightStatusFields & { result?: { preflight_valid_until?: string; preflight_progress?: PreflightProgress; progress?: { stage: string; current_concurrency?: number | null; completed_levels: number; total_levels: number; observed_at?: string } | null; report?: Report; throughput_profile_id?: string; reason?: string; dispatch_blocked?: boolean; remote_check?: { state: string; checked_at: string }; execution_ready?: boolean; supported_datasets?: string[]; blocking_reasons?: string[]; dataset_checks?: DatasetCheck[]; tool_versions?: Record<string, { expected: string; actual: string | null }> } };
 function DatasetSelect({ label, value, disabled, placeholder, options, onChange }: {
   label: string;
   value: string;
@@ -304,23 +305,16 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       return changed ? next : current;
     });
   }, [resource, resourceIds, options.compilations]);
-  // Poll active planning jobs sequentially; stops naturally when nothing is active.
-  usePolling(
-    async () => {
-      const jobs = [job, adviceJob, probe, preflight].filter((j): j is Job => !!j && (["pending", "running"].includes(j.state) || (j.id === probe?.id && j.state === "unresolved")));
-      if (!jobs.length) return;
-      try {
-        const rows = await Promise.all(jobs.map(j => apiGet<Job>(`/planning/probes/${j.id}`)));
-        for (const row of rows) {
-          if (row.id === job?.id) setJob(current => current?.id === row.id ? row : current);
-          if (row.id === adviceJob?.id) setAdviceJob(current => current?.id === row.id ? row : current);
-          if (row.id === preflight?.id) setPreflight(current => current?.id === row.id ? row : current);
-          if (row.id === probe?.id) { setProbe(row); if (row.result?.throughput_profile_id) { void refresh(); setCurve(row.result.throughput_profile_id); } }
-        }
-      } catch { setMessage("后台状态暂不可读，请刷新查证，勿重复启动探测。"); }
-    },
-    { intervalMs: 2000 },
-  );
+  const jobRead = usePlanningJobStatus(job, setJob);
+  const adviceRead = usePlanningJobStatus(adviceJob, setAdviceJob);
+  const preflightRead = usePlanningJobStatus(preflight, setPreflight);
+  const probeRead = usePlanningJobStatus(probe, row => {
+    setProbe(row);
+    if (row.result?.throughput_profile_id) {
+      void refresh().catch(() => setMessage("吞吐曲线刷新失败，请重试。"));
+      setCurve(row.result.throughput_profile_id);
+    }
+  }, true);
   useEffect(() => {
     if (!target || !resource) return;
     let stopped = false;
@@ -715,8 +709,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
         <span role="status" className={`preflight-status ${checkError ? "blocked" : preflight ? preflightTone : "idle"}`}>
           {preflight?.state === "completed" && result?.execution_ready && checks.length ? `${passedCount}/${enabled.length} 通过` : preflightLabel}
         </span>
-        {checking && preflight && <ElapsedTime key={preflight.id} label="环境检查已耗时" startedAt={preflight.created_at} />}
-        {terminal && preflight.created_at && preflight.updated_at && <small>· 耗时 {duration((Date.parse(preflight.updated_at) - Date.parse(preflight.created_at)) / 1000)}</small>}
+        {preflight && <PreflightStatus job={preflight} read={preflightRead} />}
       </dd></div>
     </dl>
     <div className="planning-duration" role="status"><span>预计总耗时</span><div className="estimate-status-line"><strong>{job?.state === "pending" ? "估算排队中" : estimating || job?.state === "running" ? "正在估算…" : report ? duration(report.estimate.total_duration_sec) : "暂无可靠估算"}</strong>{(estimating || (job && ["pending", "running"].includes(job.state))) && <ElapsedTime label="估算已耗时" />}</div><small>{report ? "不含排队及报告分析耗时" : !curve ? "未提供吞吐曲线；可直接按当前配置发起测评" : "按当前参数估算"}</small></div>
@@ -752,6 +745,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       const saved = await apiPost<{ run_id: string }>("/evaluation-tasks", submission, pending.current.key);
       pending.current = null; location.hash = `#run/${saved.run_id}`;
     })}>提交测评</button>
+    {(jobRead?.failed || adviceRead?.failed || probeRead?.failed) && <p role="alert">规划作业状态暂不可读，正在重试。</p>}
     {message && <p role="alert">{message}</p>}
   </aside></div>;
 }

@@ -17,8 +17,11 @@ async def test_dataset_cache_requires_current_template_and_original_evidence(
     session = MagicMock()
     sessions = MagicMock()
     sessions.return_value.__aenter__.return_value = session
-    session.get = AsyncMock(return_value=SimpleNamespace(credential_ref="ref"))
+    session.get_one = AsyncMock(
+        return_value=SimpleNamespace(cancel_requested=False, started_at=None, result=None)
+    )
     session.execute = AsyncMock()
+    session.refresh = AsyncMock()
     now = datetime.now(UTC)
     checked_at = now - timedelta(minutes=6 if condition == "expired" else 1)
     evidence = {
@@ -31,8 +34,21 @@ async def test_dataset_cache_requires_current_template_and_original_evidence(
         return_value=None if condition == "cleanup_failed" else {"result": prior}
     )
     template = {"image_id": "image"}
-    item = {"assigned_resource_id": "node", "execution_template": template}
-    monkeypatch.setattr(preflight_cache, "resource_data", lambda _: {"host": "host"})
+    item = {"task_id": "dataset", "assigned_resource_id": "node", "execution_template": template}
+    slot = SimpleNamespace(
+        owner_id=uuid4(),
+        host_fingerprint="fingerprint",
+        cache_key="key",
+        occupied=False,
+        outcome=None,
+    )
+    monkeypatch.setattr(preflight_cache, "ticket_for", AsyncMock(return_value=slot))
+    monkeypatch.setattr(preflight_cache, "active_checks", AsyncMock(return_value=set()))
+    monkeypatch.setattr(preflight_cache, "may_enter", AsyncMock(return_value=True))
+    monkeypatch.setattr(preflight_cache, "lock_host", AsyncMock())
+    monkeypatch.setattr(preflight_cache, "finish_slot", AsyncMock())
+    release = AsyncMock()
+    monkeypatch.setattr(preflight_cache, "release_slot", release)
     monkeypatch.setattr(
         preflight_cache,
         "execution_template",
@@ -49,14 +65,15 @@ async def test_dataset_cache_requires_current_template_and_original_evidence(
         }
     )
     if condition == "cleanup_failed":
-        run.side_effect = RuntimeError("cleanup failed")
+        run.side_effect = preflight_cache.PreflightDeferred("cleanup_pending", "node")
     operation = preflight_cache.cached_isolated_check(
-        sessions, None, uuid4(), item, {}, AsyncMock(), run
+        sessions, SimpleNamespace(preflight_host_concurrency=2), uuid4(), item, {}, AsyncMock(), run
     )
     if condition == "cleanup_failed":
-        with pytest.raises(RuntimeError, match="cleanup failed"):
+        with pytest.raises(preflight_cache.PreflightDeferred, match="cleanup_pending"):
             await operation
         save.assert_not_awaited()
+        release.assert_not_awaited()
         return
     result, reused = await operation
     if condition == "fresh":

@@ -16,7 +16,7 @@ from autoeval.resources.ssh_executor import SSHConnection
 
 
 @contextmanager
-def docker_ssh_fixture(allowed):
+def docker_ssh_fixture(allowed, *, fixture_command=None):
     password = secrets.token_urlsafe()
     host_key = paramiko.RSAKey.generate(2048)
 
@@ -47,6 +47,9 @@ def docker_ssh_fixture(allowed):
                 ok = args[offset] in allowed
             else:
                 ok = False
+            if not ok and fixture_command is not None:
+                args = fixture_command(args)
+                ok = args is not None
             if ok:
                 self.args = args
                 self.ready.set()
