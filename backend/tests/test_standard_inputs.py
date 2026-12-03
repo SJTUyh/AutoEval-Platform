@@ -28,6 +28,7 @@ from autoeval.catalog.standard_inputs import (
     digest,
     discover,
     merge,
+    parse_archive,
     repository_body,
     repository_bundle,
 )
@@ -572,3 +573,21 @@ async def test_batch_configures_alpha5_and_reuses_named_snapshot(
             )
             assert adjusted.json()["data"]["standard_version_name"] == source.revision[:12]
         await transaction.rollback()
+
+@pytest.mark.parametrize("case", ["revision", "duplicate", "utf8", "empty", "corrupt"])
+def test_offline_archive_rejects_invalid_sources(case):
+    archive = io.BytesIO()
+    path = "model/GPQA_Diamond/standard_config.json"
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.comment = b"a" * 40
+        if case != "empty":
+            zipped.writestr(path, b"\xff" if case == "utf8" else b"{}")
+        if case == "duplicate":
+            with pytest.warns(UserWarning, match="Duplicate"):
+                zipped.writestr(path, b"{}")
+    if case == "corrupt":
+        archive = io.BytesIO(b"invalid")
+    with pytest.raises(ValueError) as error:
+        parse_archive(archive, "b" * 40 if case == "revision" else None)
+    if case in {"duplicate", "utf8"}:
+        assert path in str(error.value)
