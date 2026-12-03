@@ -49,6 +49,33 @@ AE_FRONTEND_ORIGIN=https://autoeval.example.com
 AE_OAUTH_REDIRECT_BASE=https://autoeval.example.com
 ```
 
+#### 生成 `AE_AICLUSTERHUB_TOKEN`
+
+该值是一个预共享密钥（PSK），不是代码自动生成的，也不要求固定格式；使用密码学安全随机数即可，建议至少 32 字节：
+
+```bash
+# Linux / macOS
+openssl rand -hex 32
+
+# Python
+python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+```powershell
+# Windows PowerShell
+$b = New-Object byte[] 32
+[System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+-join ($b | ForEach-Object { $_.ToString('x2') })
+```
+
+生成后：
+
+1. 写入 AutoEval 的 `AE_AICLUSTERHUB_TOKEN`；
+2. 把**同一个值**写入 AiClusterHub 对接层的 `AE_AUTH_TOKEN`；
+3. 重启 AutoEval API 与对接层。
+
+轮换时两边必须同时更新；只改一边会出现 AutoEval 401、对接层转 502（`AutoEval upstream auth failed`）。
+
 > token 只配置在服务端环境变量中，不要写入前端代码、浏览器存储或日志。
 
 ## 5. 部署步骤
