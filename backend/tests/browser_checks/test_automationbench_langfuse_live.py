@@ -57,7 +57,7 @@ def test_platform_trace_popup(authenticated):
                 or evidence_box["y"] + evidence_box["height"] <= trace_box["y"]
             ), "Evidence and Trace actions must not overlap"
             page.screenshot(
-                path="../deliverables/automationbench-langfuse-platform.png", full_page=True
+                path="../deliverables/automationbench/automationbench-langfuse-platform.png", full_page=True
             )
             with page.expect_popup() as popup:
                 links.first.click()
@@ -78,9 +78,9 @@ def test_platform_trace_popup(authenticated):
                 path=(
                     "../.screenshots/automationbench-langfuse-full-trace.png"
                     if full_content
-                    else "../deliverables/automationbench-langfuse-public-trace.png"
+                    else "../deliverables/automationbench/automationbench-langfuse-public-trace.png"
                     if public_trace and not authenticated
-                    else "../deliverables/automationbench-langfuse-trace.png"
+                    else "../deliverables/automationbench/automationbench-langfuse-trace.png"
                 ),
                 full_page=True,
             )

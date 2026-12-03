@@ -61,7 +61,7 @@ with sync_playwright() as p:
             "checkbox", name="确认所选数据集及范围，提交真实测评，可能产生模型调用费用"
         ).check()
         page.screenshot(
-            path="../deliverables/automationbench-real-submission-review.png", full_page=True
+            path="../deliverables/automationbench/automationbench-real-submission-review.png", full_page=True
         )
         assert row.locator("select").nth(0).input_value() == state["compilation_id"]
         assert row.locator("select").nth(1).input_value() == state["manifest_id"]
@@ -86,7 +86,7 @@ with sync_playwright() as p:
             statefile.write_text(json.dumps(state, indent=2))
             print("REAL_RUN_ID", body["run_id"], flush=True)
             page.wait_for_url("**/#run/" + body["run_id"], timeout=30000)
-            page.screenshot(path="../deliverables/automationbench-real-started.png", full_page=True)
+            page.screenshot(path="../deliverables/automationbench/automationbench-real-started.png", full_page=True)
         else:
             print("Review and preflight passed; no model task submitted")
     finally:

@@ -51,6 +51,6 @@ def test_langfuse_trace_page():
             content = page.locator("body").inner_text()
             assert "reward" in content and "1.00" in content
             assert "/auth/" not in page.url
-            page.screenshot(path="../deliverables/langfuse-trace-2026-11-16.png", full_page=True)
+            page.screenshot(path="../deliverables/live-e2e/langfuse-trace-2026-11-16.png", full_page=True)
         finally:
             browser.close()

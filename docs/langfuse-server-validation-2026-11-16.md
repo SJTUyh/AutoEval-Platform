@@ -33,7 +33,7 @@
 - HTTPS 下实际账号登录、session 返回 user、对应 Trace 页面 HTTP 200；Demo 原认证保护401保持有效。
 
 - 当前电脑 Chrome + Playwright 真机浏览器测试通过（1 passed）：通过统一 HTTPS 网关登录，打开指定 trace，确认 llm 节点与 reward=1.00 展示。测试只对新入口证书的 SPKI 做精确固定，不全局跳过 TLS 检查；浏览器 DNS 使用显式映射。
-- 浏览器截图：`deliverables/langfuse-trace-2026-11-16.png`。
+- 浏览器截图：`deliverables/live-e2e/langfuse-trace-2026-11-16.png`。
 - 复验命令：在 backend 设置 `AE_LANGFUSE_LIVE_TEST=1` 后运行 `uv run pytest -q tests/browser_checks/test_langfuse_live.py`。需要本机 Chrome 与上述受保护的访问配置和证书。
 
 ## 验证边界
