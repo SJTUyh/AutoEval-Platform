@@ -96,6 +96,7 @@ async def republish(args):
                 settings,
                 uuid.UUID(args.run_id),
                 expected_report_sha256=args.expected_report_sha256,
+                recover_mounted=args.recover_mounted_output,
                 reason=args.reason,
             )
             print(
@@ -120,10 +121,12 @@ if __name__ == "__main__":
     parser.add_argument("run_id")
     parser.add_argument("native_json", nargs="?")
     parser.add_argument("--reason", required=True)
-    parser.add_argument("--republish-native-summary", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--republish-native-summary", action="store_true")
+    mode.add_argument("--recover-mounted-output", action="store_true")
     parser.add_argument("--expected-report-sha256")
     args = parser.parse_args()
-    if args.republish_native_summary:
+    if args.republish_native_summary or args.recover_mounted_output:
         if args.native_json is not None or not args.expected_report_sha256:
             parser.error("Native-summary republish requires only RUN_UUID and the old report SHA")
         asyncio.run(republish(args))

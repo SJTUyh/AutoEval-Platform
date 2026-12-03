@@ -46,6 +46,8 @@ def test_catalog_scores_and_history_actions(browser_page):
                 },
             }
         )
+    records[1]["updated_at"] = "2026-12-01T01:00:00Z"
+    records[2].update(updated_at="invalid", reviewed_at="2026-12-01T02:00:00Z")
     decisions = []
 
     def respond(route):
@@ -67,11 +69,15 @@ def test_catalog_scores_and_history_actions(browser_page):
     page.goto(url + "/#reports")
     rows = page.locator(".reports-table tbody tr")
     expect(rows).to_have_count(5)
+    updates = rows.locator("td:nth-last-child(2) time")
+    for index, field in [(0, "created_at"), (1, "updated_at"), (2, "reviewed_at")]:
+        expect(updates.nth(index)).to_have_attribute("datetime", records[index][field])
+    expect(page.locator(".reports-table")).not_to_contain_text("Invalid Date")
     expect(rows.locator(".report-model small")).to_have_text(["DeepSWE"] * 5)
     expect(rows.locator(".report-coverage > span")).to_have_text(
         ["成功 0/5", "成功 5/5", "成功 0/0", "成功 2/5", "成功 5/5"]
     )
-    expect(rows.locator(".report-accuracy")).to_have_text(["—", "—", "—", "0%仅成功样本", "—"])
+    expect(rows.locator(".report-accuracy")).to_have_text(["—", "—", "—", "0.00%仅成功样本", "—"])
     expect(rows.last).to_contain_text("原始证据暂不可用")
 
     for row, reason in [(rows.first, "仅完整报告"), (rows.last, "原始证据不可用")]:
@@ -119,7 +125,7 @@ def test_native_summary_score_is_not_labeled_as_successful_samples_only(browser_
         "executed_attempts": 113,
         "failed_samples": 1,
         "missing_samples": 0,
-        "accuracy": 69.03,
+        "accuracy": 67.25999999999999,
         "subset_scope": "full",
         "dataset_samples": 113,
         "validity": "partial",
@@ -186,12 +192,15 @@ def test_native_summary_score_is_not_labeled_as_successful_samples_only(browser_
     page.goto(url + "/#reports")
     row = page.locator(".reports-table tbody tr")
     expect(row.locator(".report-model small")).to_have_text("DeepSWE · full")
-    expect(row.locator(".report-accuracy")).to_have_text("69.03%AISBench 原生总分")
+    expect(row.locator(".report-accuracy")).to_have_text("67.26%AISBench 原生总分")
     expect(row.locator(".report-accuracy")).not_to_contain_text("仅成功样本")
     row.get_by_role("button", name="查看报告", exact=True).click()
+    expect(page.locator(".report-score-strip")).to_contain_text("67.26%")
+    expect(page.get_by_role("meter")).to_have_attribute("aria-valuetext", "67.26%")
     page.get_by_role("tab", name="数据集结果", exact=True).click()
+    expect(page.get_by_role("cell", name="67.26%", exact=True)).to_be_visible()
     page.get_by_role("button", name="查看详情", exact=True).click()
     metrics = page.locator(".report-quality-metrics")
     expect(metrics).to_contain_text("准确率（AISBench 原生总分）")
-    expect(metrics).to_contain_text("69.03%")
+    expect(metrics).to_contain_text("67.26%")
     expect(metrics).not_to_contain_text("仅成功样本")

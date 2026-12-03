@@ -69,6 +69,8 @@ class DatasetExecution(Record, Base):
     task_id: Mapped[str] = mapped_column(String(64))
     state: Mapped[str] = mapped_column(String(24), default="pending")
     payload: Mapped[dict] = mapped_column(JSONB)
+    launch_sha256: Mapped[str | None] = mapped_column(String(64))
+    workspace_sha256: Mapped[str | None] = mapped_column(String(64))
     summary: Mapped[dict | None] = mapped_column(JSONB)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -115,7 +117,7 @@ class ExecutionRound(Record, Base):
         UniqueConstraint("run_id", "number"),
         UniqueConstraint("run_id", "source_number"),
         CheckConstraint("source_number >= 1 AND number = source_number + 1"),
-        CheckConstraint("operation IN ('resume', 'case_retry')"),
+        CheckConstraint("operation IN ('resume', 'case_retry', 'job_retry')", name="ck_round_operation"),
     )
 
 
@@ -134,6 +136,8 @@ class ExecutionShard(Record, Base):
     task_id: Mapped[str] = mapped_column(String(64))
     position: Mapped[int]
     payload: Mapped[dict] = mapped_column(JSONB)
+    launch_sha256: Mapped[str | None] = mapped_column(String(64))
+    workspace_sha256: Mapped[str | None] = mapped_column(String(64))
     state: Mapped[str] = mapped_column(String(24), server_default="pending")
     summary: Mapped[dict | None] = mapped_column(JSONB)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

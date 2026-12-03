@@ -760,3 +760,152 @@ def test_after_execution_reference_is_pinned_and_never_a_release_verdict():
     source["file"]["raw"] = "tampered"
     with pytest.raises(ValueError, match="hash mismatch"):
         compare_baseline(summary, context, [row])
+
+
+async def test_cancelled_mounted_output_restores_113_cases_once(monkeypatch, tmp_path):
+    import os
+
+    if not os.environ.get("AE_REPORT_RECOVERY_PG"):
+        pytest.skip("Requires a disposable PostgreSQL with migrations applied")
+
+    from sqlalchemy import func, select
+
+    from autoeval.catalog.models import Asset, AssetVersion
+    from autoeval.evaluation.models import DatasetExecution, DatasetExecutionEnvironment
+    from autoeval.infrastructure.config import get_settings
+    from autoeval.infrastructure.db import create_database
+    from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
+    from autoeval.reporting import mounted_results
+    from autoeval.reporting.models import CaseExecutionRecord
+    from autoeval.resources.models import ResourceProvider, SSHResourceBinding, TargetBinding
+
+    settings = get_settings()
+    engine, sessions = create_database(settings)
+    objects = {}
+    for module in ("task_reports", "unified_outputs", "langfuse_integration", "report_integrity"):
+        name = "autoeval.reporting." + module
+        monkeypatch.setattr(
+            name + ".read_manifest", lambda _, row: objects[row.object_key], raising=False
+        )
+        monkeypatch.setattr(
+            name + ".write_manifest",
+            lambda _, key, raw: objects.update({key: json.loads(raw)}),
+            raising=False,
+        )
+
+    body, task = deep_swe()
+    for case in [c for c in body["cases"] if c["score"] == 1][:2]:
+        case["score"] = 0
+    body["total_score"] = 0.6814
+    body["summary"]["reward_distribution"] = [{"score": 1, "count": 77}, {"score": 0, "count": 35}]
+    for sample in task["samples"]:
+        sample["tool_case_id"] = sample["sample_id"]
+    task["compilation"]["adaptor_revision"] = "fixture"
+    try:
+        async with sessions() as db:
+            asset = Asset(kind="model", asset_key=str(uuid.uuid4()), name="fixture")
+            provider = ResourceProvider(name=str(uuid.uuid4()), kind="ssh")
+            run = EvaluationRun(
+                trigger_scope="fixture",
+                idempotency_key=str(uuid.uuid4()),
+                request_hash="a" * 64,
+                run_mode="exploration",
+                created_by="test",
+                state="cancelled",
+            )
+            db.add_all([run, asset, provider])
+            await db.flush()
+            version = AssetVersion(asset_id=asset.id, version="1", metadata_json={})
+            ssh = SSHResourceBinding(
+                provider_id=provider.id,
+                binding_key=str(uuid.uuid4()),
+                version=1,
+                host="localhost",
+                port=22,
+                username="test",
+                fingerprint="a" * 64,
+                workdir="/jobs",
+                auth_kind="password",
+                credential_ref="a" * 32,
+            )
+            child = DatasetExecution(
+                run_id=run.id,
+                task_id=task["task_id"],
+                state="cancelled",
+                payload=task,
+                summary={"reason": "recorded_container_missing"},
+            )
+            db.add_all([version, ssh, child])
+            await db.flush()
+            target = TargetBinding(
+                model_version_id=version.id,
+                base_url="http://localhost",
+                remote_model="fixture",
+                credential_ref="",
+            )
+            db.add(target)
+            await db.flush()
+            frozen = {
+                "execution_origin": "simulation",
+                "inputs": {"target_id": str(target.id), "tasks": [task]},
+            }
+            snapshot = RunSnapshot(
+                run_id=run.id,
+                schema_version="planned-run.v1",
+                canonical_body=frozen,
+                sha256=tr.checksum(frozen),
+            )
+            root = tmp_path / str(run.id) / str(child.id)
+            root.mkdir(parents=True)
+            receipt = root.parent / f".{child.id}.owner"
+            receipt.write_text("wrong", encoding="utf8")
+            (root / "unified_result.json").write_bytes(canonical_manifest(body))
+            monkeypatch.setattr(
+                mounted_results,
+                "job_output_path",
+                lambda run, child: str(tmp_path / str(run) / str(child)),
+            )
+            env = DatasetExecutionEnvironment(
+                dataset_execution_id=child.id,
+                resource_id=ssh.id,
+                host_output_path=str(root),
+                template={},
+                state="cleaned",
+            )
+            db.add_all([env, snapshot])
+            await db.flush()
+            original = await tr.publish_task_report(db, settings, run.id)
+            args = {
+                "expected_report_sha256": original.sha256,
+                "reason": "fixture recovery",
+                "recover_mounted": True,
+            }
+            with pytest.raises(ValueError, match="ownership mismatch"):
+                await tr.republish_native_summary(db, settings, run.id, **args)
+            receipt.write_text(f"{run.id}/{child.id}", encoding="utf8")
+            old, current = await tr.republish_native_summary(db, settings, run.id, **args)
+            receipt.unlink()  # A committed recovery can be retried after unmounting the source.
+            assert (await tr.republish_native_summary(db, settings, run.id, **args))[
+                1
+            ].id == current.id
+            assert old.id == original.id and current.version == 2 and current.execution_round == 1
+            assert current.validity == "partial" and child.state == run.state == "cancelled"
+            assert current.summary["dataset_results"][0]["summary"]["accuracy"] == pytest.approx(
+                68.14
+            )
+            assert (
+                current.summary["successful_samples"] == 112
+                and current.summary["failed_samples"] == 1
+            )
+            assert await report_evidence_status(settings, current, run, snapshot) == "verified"
+            assert (
+                await db.scalar(
+                    select(func.count())
+                    .select_from(CaseExecutionRecord)
+                    .where(CaseExecutionRecord.run_id == run.id)
+                )
+                == 113
+            )
+            await db.rollback()
+    finally:
+        await engine.dispose()

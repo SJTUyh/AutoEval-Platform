@@ -7,13 +7,15 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
+from autoeval.catalog.models import TestConfigVersion
 from autoeval.identity.guards import (
     SESSION_COOKIE,
+    actor_label,
     local_principal,
     principal_from_user,
     resolve_principal,
@@ -29,6 +31,7 @@ from autoeval.identity.schemas import (
     ProviderOption,
 )
 from autoeval.infrastructure.config import Settings
+from autoeval.infrastructure.models import EvaluationRun
 
 logger = logging.getLogger("autoeval.identity")
 router = APIRouter(prefix="/api/autoeval/v1/auth", tags=["auth"])
@@ -36,6 +39,27 @@ router = APIRouter(prefix="/api/autoeval/v1/auth", tags=["auth"])
 STATE_COOKIE = "ae_oauth_state"
 STATE_COOKIE_PATH = "/api/autoeval/v1/auth/callback"
 STATE_TTL_MINUTES = 5
+
+
+async def _bind_legacy_owners_before_rename(session: AsyncSession, user: PlatformUser) -> None:
+    # 仅转换可唯一归属的旧标识，免登录操作员保留原身份。
+    other_providers = set(
+        await session.scalars(
+            select(PlatformUser.provider).where(
+                PlatformUser.login == user.login, PlatformUser.id != user.id
+            )
+        )
+    )
+    if user.provider in other_providers:
+        return
+    labels = [f"{user.provider}:{user.login}"]
+    if not other_providers and user.login != "local-operator":
+        labels.append(user.login)
+    stable_label = actor_label(principal_from_user(user))
+    for model in (TestConfigVersion, EvaluationRun):
+        await session.execute(
+            update(model).where(model.created_by.in_(labels)).values(created_by=stable_label)
+        )
 
 
 def _now() -> datetime:
@@ -104,7 +128,7 @@ def _set_session_cookie(response: Response, session_id: uuid_lib.UUID, settings:
 @router.post("/password", response_model=AuthResponse[CurrentUserView])
 async def password_login(request: Request, response: Response, body: PasswordLogin):
     settings: Settings = request.app.state.settings
-    if settings.auth_mode != "oauth":
+    if settings.auth_mode == "local":
         raise HTTPException(409, "当前为本地免登录模式")
     denied = HTTPException(401, "用户名或密码错误，或账号暂不可用")
     try:
@@ -249,10 +273,12 @@ async def callback(
         async with request.app.state.sessions() as session:
             user = (
                 await session.execute(
-                    select(PlatformUser).where(
+                    select(PlatformUser)
+                    .where(
                         PlatformUser.provider == profile.provider,
                         PlatformUser.provider_uid == profile.uid,
                     )
+                    .with_for_update()
                 )
             ).scalar_one_or_none()
             if user is None:
@@ -278,6 +304,8 @@ async def callback(
                 session.add(user)
             else:
                 # 已有账号仅刷新公开资料，保留已设置的角色
+                if user.login != profile.login:
+                    await _bind_legacy_owners_before_rename(session, user)
                 user.login = profile.login
                 user.display_name = profile.display_name
                 user.email = profile.email

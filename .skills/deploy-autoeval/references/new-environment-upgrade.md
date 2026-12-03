@@ -1,5 +1,7 @@
 # 新环境部署 AutoEval 并运行 DeepSWE Lite
 
+本文保留指定提交的部署记录。发布远端 main 或升级已有平台，请从[平台发布与离线升级](platform-release.md)取得当次版本和清单。
+
 适用发布为 `347b3352ecfeaeb18f925a30518d9af7298a871d`，业务库目标 revision 为 `0042_target_service_kind`。以下命令使用 Bash。交接时记录平台主机、执行节点、Docker context、入口、模型 ID 和凭据引用。
 
 ## 1. 确定两台机器各自需要什么

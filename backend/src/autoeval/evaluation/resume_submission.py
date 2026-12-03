@@ -109,6 +109,7 @@ async def submit_follow_up(
                     task_id=payload["task_id"],
                     position=position,
                     payload=payload,
+                    launch_sha256=digest(payload),
                 )
             )
             session.add(
@@ -152,7 +153,7 @@ async def submit_follow_up(
                     "round_id": str(successor.id),
                     **(
                         {"workflow_queue": "autoeval.dataset-containers.v1"}
-                        if any(shard.get("execution_template") for shard in scope.shards)
+                        if operation != "job_retry" and any(shard.get("execution_template") for shard in scope.shards)
                         else {}
                     ),
                 },

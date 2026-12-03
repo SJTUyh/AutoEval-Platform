@@ -19,11 +19,13 @@ from autoeval.evaluation.models import (
 )
 from autoeval.evaluation.output_downloads import attachment, collect_file
 from autoeval.evaluation.resource_allocation import resource_for_task
+from autoeval.evaluation.workspace_archive import read_workspace
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.infrastructure.responses import Envelope, envelope
 from autoeval.planning.debug_storage import STORAGE_ERRORS, browse_store, read_store
 from autoeval.planning.planning_transport import isolated_transport, transport
 from autoeval.resources.models import ResourceBinding
+from autoeval_runtime.debug_files import OUTPUT_ROOTS
 
 
 class ExecutorAttempt(BaseModel):
@@ -46,6 +48,7 @@ class ExecutorEntry(BaseModel):
 
 class ExecutorDirectory(BaseModel):
     state: Literal["directory"]
+    partial: bool = False
     archived: bool | None = None
     entries: list[ExecutorEntry]
     more: bool
@@ -77,8 +80,8 @@ class ExecutorFileStatus(BaseModel):
         "binary",
         "pending",
         "removed",
+        "partial",
         "missing_file",
-        "not_archived",
         "unverified",
         "unavailable",
         "wrong_storage",
@@ -206,7 +209,7 @@ async def job_preview(
     path: str = Query(min_length=1, max_length=2048),
     archived: bool = False,
 ):
-    from autoeval_runtime.debug_files import OUTPUT_ROOTS, permitted
+    from autoeval_runtime.debug_files import permitted
 
     parts = path.split("/")
     if not all(permitted(p) for p in parts) or (
@@ -259,7 +262,7 @@ async def job_download(
     )
 
 
-async def read_isolated(session, settings, job, query):
+async def read_isolated(session, settings, job, query, run_id=None):
     model = (
         ExecutionShardEnvironment
         if isinstance(job, ExecutionShard)
@@ -267,7 +270,21 @@ async def read_isolated(session, settings, job, query):
     )
     env = await session.get(model, job.id)
     if env and env.state == "cleaned":
-        return {"state": "removed"}
+        from autoeval.planning.output_mount import job_output_path
+
+        if not run_id or str(env.resource_id) != str(job.payload["assigned_resource_id"]):
+            return {"state": "wrong_storage"}
+        path = job_output_path(run_id, job.id)
+        if env.host_output_path and env.host_output_path != path:
+            return {"state": "wrong_storage"}
+        adapter = await isolated_transport(session, settings, env.resource_id, job.id, env.template)
+        if query["view"] == "download":
+
+            async def host_part(part):
+                return await asyncio.to_thread(read_host_workspace, adapter, path, {**query, **part})
+
+            return await collect_file(host_part, query["binary_preview"])
+        return await asyncio.to_thread(read_host_workspace, adapter, path, query)
     if not env or not env.container_id:
         return {"state": "pending"}
     if (
@@ -292,8 +309,32 @@ async def read_isolated(session, settings, job, query):
     return await asyncio.to_thread(read_store, adapter, query, owned_root=root)
 
 
+def read_host_workspace(adapter, path, query):
+    import json
+
+    from autoeval.planning.debug_storage import READER
+    from autoeval.planning.output_mount import host_command, workspace_root
+
+    with adapter.control.connect() as client:
+        receipt = adapter.control.command(client, host_command(path, "verify")).strip()
+        if receipt == b"missing":
+            return {"state": "missing_file"}
+        if receipt == b"unverified":
+            return {"state": "unverified"}
+        if receipt:
+            return {"state": "unavailable"}
+        return json.loads(
+            adapter.control.command(
+                client,
+                ["/usr/bin/python3", "-I", "-c", READER, workspace_root(path)],
+                json.dumps({**query, "output_mount": path, "retained_host": True}).encode(),
+            )
+        )
+
+
 async def read_files(run_id, job_id, request, view, path, offset, *, public=False, download=False):
     settings = request.app.state.settings
+    workspace_status = None
     metadata_fallback = False
     partial = None
     filename = path
@@ -327,6 +368,36 @@ async def read_files(run_id, job_id, request, view, path, offset, *, public=Fals
                 return respond({"state": "missing_file"})
             binding = frozen["resource"]["debug_storage"]
         else:
+            if (
+                not public
+                and path == "launch.json"
+                and getattr(job, "launch_sha256", None)
+                and not getattr(job, "workspace_sha256", None)
+            ):
+                from autoeval.catalog.datasets import canonical_manifest
+                from autoeval.catalog.standard_inputs import digest
+                from autoeval_runtime.debug_files import LIMIT, text_preview
+
+                if digest(job.payload) != job.launch_sha256:
+                    return respond({"state": "unverified"})
+                raw = canonical_manifest(job.payload)
+                if download:
+                    from autoeval.evaluation.output_downloads import inline_file
+
+                    return respond(inline_file(raw, False))
+                preview = raw[:LIMIT].decode("utf8", errors="ignore")
+                return respond(text_preview(preview, 0, len(preview.encode()), len(raw)))
+            if getattr(job, "workspace_sha256", None) and (
+                not public or view != "archive" or path.split("/")[0] in OUTPUT_ROOTS
+            ):
+                result = await asyncio.to_thread(
+                    read_workspace, settings, run_id, job, view, path, offset, download=download
+                )
+                if result["state"] == "forbidden":
+                    raise HTTPException(403, "Protected path")
+                if result["state"] not in {"unavailable", "missing_file"}:
+                    return respond(result)
+                workspace_status = result
             if view in {"archive", "archive-directory"}:
                 archived = await archived_files(
                     session,
@@ -343,7 +414,11 @@ async def read_files(run_id, job_id, request, view, path, offset, *, public=Fals
                 elif archived and archived["state"] == "not_archived":
                     path, view, metadata_fallback = archived["live_path"], "preview", True
                 else:
-                    return respond(archived or {"state": "missing_file"})
+                    return respond(
+                        archived
+                        if archived and archived["state"] != "missing_file"
+                        else workspace_status or {"state": "missing_file"}
+                    )
             binding = resource_for_task(frozen.get("resource", {}), job.task_id).get(
                 "debug_storage"
             )
@@ -381,13 +456,24 @@ async def read_files(run_id, job_id, request, view, path, offset, *, public=Fals
         }
         if public:
             terminal = terminal or request.state.task_terminal
-        if public and terminal and not metadata_fallback:
+        prefer_native = (
+            public
+            and terminal
+            and not (
+                job is not None
+                and job.payload.get("execution_template")
+                and view in {"outputs", "preview"}
+            )
+        )
+        if prefer_native and not metadata_fallback:
             archived = await archive()
             if archived and archived["state"] == "not_archived":
                 path, metadata_fallback = archived["live_path"], True
             elif archived and archived.get("download_available") is False:
                 partial, view, metadata_fallback = archived, "preview", True
             elif archived and archived["state"] != "missing_file":
+                if archived.get("archived") and archived["state"] == "directory":
+                    archived["partial"] = True
                 return respond(archived)
         query = {
             "job": str(job_id),
@@ -401,7 +487,7 @@ async def read_files(run_id, job_id, request, view, path, offset, *, public=Fals
             if download:
                 query["view"] = "download"
             if job is not None and job.payload.get("execution_template"):
-                result = await read_isolated(session, settings, job, query)
+                result = await read_isolated(session, settings, job, query, run_id)
             elif binding:
                 result = await read_bound(session, settings, resource, binding, query)
             else:
@@ -419,10 +505,12 @@ async def read_files(run_id, job_id, request, view, path, offset, *, public=Fals
             result = {"state": "not_archived"}
         elif (
             not metadata_fallback
-            and not (public and terminal)
+            and not prefer_native
             and (
-                result["state"]
+                result.get("partial")
+                or result["state"]
                 in {
+                    "partial",
                     "removed",
                     "pending",
                     "unverified",
@@ -439,8 +527,51 @@ async def read_files(run_id, job_id, request, view, path, offset, *, public=Fals
             )
         ):
             archived = await archive()
-            if archived and archived["state"] != "missing_file":
+            if (
+                archived
+                and archived["state"] != "missing_file"
+                and (archived["state"] != "unavailable" or result["state"] != "directory")
+            ):
                 result = archived
+    if (
+        workspace_status
+        and workspace_status["state"] == "unavailable"
+        and result["state"] in {"removed", "pending", "unverified", "missing_file"}
+    ):
+        result = workspace_status
+    if (
+        not public
+        and terminal
+        and view == "directory"
+        and not path
+        and not offset
+        and job is not None
+        and getattr(job, "launch_sha256", None)
+        and result["state"] not in {"directory", "forbidden"}
+    ):
+        from autoeval.catalog.datasets import canonical_manifest
+
+        result = {
+            "state": "directory",
+            "archived": True,
+            "partial": True,
+            "more": False,
+            "entries": [
+                {
+                    "name": "launch.json",
+                    "directory": False,
+                    "size": len(canonical_manifest(job.payload)),
+                    "mtime": job.created_at.timestamp(),
+                }
+            ],
+        }
+    if (
+        job is not None
+        and not getattr(job, "workspace_sha256", None)
+        and result.get("archived")
+        and result["state"] == "directory"
+    ):
+        result["partial"] = True
     if result["state"] == "forbidden":
         raise HTTPException(403, "Protected path")
     return respond(result)

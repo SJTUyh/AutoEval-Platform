@@ -16,8 +16,11 @@ def test_one_list_global_statistics_and_legacy_detail_links():
         calls.append(path)
         data = []
         extra = {}
-        if path == "/system/capabilities":
-            data = {"foundation": True}
+        if path == "/auth/me":
+            data = {"id": "fixture-user", "login": "fixture", "display_name": "Fixture",
+                    "provider": "local", "role": "regular"}
+        elif path == "/system/capabilities":
+            data = {"foundation": True, "evaluation_enabled": True}
         elif path == "/evaluation-tasks":
             data = [
                 {
@@ -30,6 +33,8 @@ def test_one_list_global_statistics_and_legacy_detail_links():
                     "sample_count": 10,
                 }
             ]
+            data.append({**data[0], "id": "new-task", "updated_at": "2026-11-17T01:00:00Z",
+                         "datasets": ["DeepSWE"]})
             extra = {
                 "statistics": {"total": 12, "active": 7, "completed": 4, "failed_cancelled": 1}
             }
@@ -78,6 +83,9 @@ def test_one_list_global_statistics_and_legacy_detail_links():
         page.get_by_role("cell", name="GPQA、MMMU-Pro", exact=True).wait_for()
         page.get_by_role("columnheader", name="样本数", exact=True).wait_for()
         page.get_by_role("row").filter(has_text="GPQA、MMMU-Pro").get_by_role("cell", name="10", exact=True).wait_for()
+        updates = page.locator(".evaluation-run-table tbody tr td:nth-last-child(2) time")
+        assert updates.nth(0).get_attribute("datetime") == "2026-11-16T01:00:00Z"
+        assert updates.nth(1).get_attribute("datetime") == "2026-11-17T01:00:00Z"
         assert "/evaluation-tasks/task" not in calls
         page.goto(base + "/#planned-run/task")
         page.wait_for_url("**/#run/task")

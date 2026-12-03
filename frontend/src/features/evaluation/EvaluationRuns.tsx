@@ -1,5 +1,6 @@
+import { UpdatedTime } from "../../shared/ui/UpdatedTime";
 import { TableWrap } from "../../shared/ui/TableWrap";
-import { formatScore, formatDuration } from "../../shared/format";
+import { formatAccuracy, formatDuration } from "../../shared/format";
 import { ExecutorFiles } from "./ExecutorFiles";
 import { MonitorSnapshots, RunProgress } from "./RunMonitor";
 import { SearchableSelect } from "../../shared/ui/SearchableSelect";
@@ -32,7 +33,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
     caseSection.current?.focus({ preventScroll: true });
     caseSection.current?.scrollIntoView({ block: "start" });
   }
-  const [followUp, setFollowUp] = useState<{ runId: string; target?: CaseTarget; cases?: CaseTarget[] }>();
+  const [followUp, setFollowUp] = useState<{ runId: string; jobId?: string; target?: CaseTarget; cases?: CaseTarget[] }>();
   const configs = useOptions<Config>("/test-configs", allowSubmit);
   const targets = useOptions<Target>("/target-bindings", allowSubmit);
   const docker = useOptions<Resource>("/resources", allowSubmit);
@@ -65,6 +66,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
   const [includeTest, setIncludeTest] = useState(false);
   const [statusFilter, setStatusFilter] = useState("全部状态");
   const [resourceFilter, setResourceFilter] = useState("全部资源");
+  const [ownerFilter, setOwnerFilter] = useState("all");
   const [query, setQuery] = useState("");
 
   useEffect(() => {
@@ -88,12 +90,12 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
     setRuns([]);
     setNext(null);
     setListLoading(true);
-  }, [offset, pageSize, statusFilter, resourceFilter, query, includeTest]);
+  }, [offset, pageSize, statusFilter, resourceFilter, ownerFilter, query, includeTest]);
   usePolling(
     async () => {
       const generation = listGeneration.current;
       try {
-        const page = await apiGetPage<Run[]>(`/evaluation-tasks?offset=${offset}&limit=${pageSize}&include_test=${debugEnabled && includeTest}&state=${encodeURIComponent(statusFilter === "全部状态" ? "" : statusFilter === "执行中" ? "active" : statusFilter)}&resource_kind=${encodeURIComponent(resourceFilter === "全部资源" ? "" : resourceFilter)}&query=${encodeURIComponent(query)}`);
+        const page = await apiGetPage<Run[]>(`/evaluation-tasks?offset=${offset}&limit=${pageSize}&include_test=${debugEnabled && includeTest}&mine=${ownerFilter === "mine"}&state=${encodeURIComponent(statusFilter === "全部状态" ? "" : statusFilter === "执行中" ? "active" : statusFilter)}&resource_kind=${encodeURIComponent(resourceFilter === "全部资源" ? "" : resourceFilter)}&query=${encodeURIComponent(query)}`);
         if (generation !== listGeneration.current) return;
         setRuns(page.data);
         setNext(page.next_offset);
@@ -108,7 +110,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
     },
     { intervalMs: 5000 },
   );
-  useEffect(() => { setOffset(0); }, [statusFilter, resourceFilter, query, includeTest]);
+  useEffect(() => { setOffset(0); }, [statusFilter, resourceFilter, ownerFilter, query, includeTest]);
 
   // Terminal runs can still be reclaiming their dataset containers.
   usePolling(
@@ -139,6 +141,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
   const detailTabs = ["运行概览", "执行日志", "测评产物", "监控快照", "配置快照"];
   const jobOutput = detail && <ExecutorFiles key={detail.id} runId={detail.id} currentRound={detail.current_round}
     active={!terminal(detail.state)} logs={activeTab === "执行日志"} debug={debugEnabled}
+    onRetry={detail.job_retry_enabled && terminal(detail.state) ? jobId => setFollowUp({ runId: detail.id, jobId }) : undefined}
     selection={selectedJob} select={selectJob} datasets={[...new Set(detail.datasets?.map(d => d.dataset))]}
     legacy={!detail.snapshot?.dataset_configurations?.length} />;
 
@@ -207,6 +210,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
               <label className="select-field"><span>资源</span><select aria-label="任务资源筛选" value={resourceFilter} onChange={(event) => setResourceFilter(event.target.value)}><option value="全部资源">全部资源</option><option value="docker_local">本机 Docker</option><option value="customer_ssh">客户 SSH 服务器</option><option value="aisbench_monitor">远程 AISBench</option></select></label>
               {debugEnabled && <label><input type="checkbox" checked={includeTest} onChange={event => setIncludeTest(event.target.checked)} /> 包含验证任务</label>}
               <label className="search"><input aria-label="搜索任务" placeholder="搜索任务 ID 或模型" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+              <label className="select-field"><span>创建人</span><select aria-label="任务创建人筛选" value={ownerFilter} onChange={(event) => setOwnerFilter(event.target.value)}><option value="all">所有人</option><option value="mine">只看我</option></select></label>
             </div>
 
             <TableWrap>
@@ -215,7 +219,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
                   <th>任务</th><th>模型</th><th>数据集</th>
                   <th className="run-sample-count" title="提交时选定的计划样本总数">样本数</th>
                   <th>资源</th><th className="run-state-column">状态</th><th className="run-report-column">报告</th>
-                  <th>创建时间</th><th>操作</th>
+                  <th>创建人</th><th>创建时间</th><th>更新时间</th><th>操作</th>
                 </tr></thead>
                 <tbody>{filteredRuns.map(row => <tr key={row.id}>
                   <td><a className="link strong" href={runLink(row.id)} title={row.id}>任务 {row.id.slice(0, 8)}</a></td>
@@ -227,7 +231,9 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
                   <td className="run-report-column">{row.report_id
                     ? <a className="run-report-action" aria-label={`查看任务 ${row.id.slice(0, 8)} 的报告`} href={`#report/${row.report_id}`}>查看报告</a>
                     : <span className="run-report-empty">未生成</span>}</td>
+                  <td>{row.created_by_name || "—"}</td>
                   <td>{time(row.created_at)}</td>
+                  <td><UpdatedTime updatedAt={row.updated_at} createdAt={row.created_at} /></td>
                   <td><a className="link" href={runLink(row.id)}>查看</a>{" "}
                     {row.follow_up_enabled && row.state === "cancelled" && <button className="link" type="button" onClick={() => setFollowUp({ runId: row.id })}>续跑测评</button>}</td>
                 </tr>)}</tbody>
@@ -278,7 +284,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
             jobOutput
           ) : activeTab === "执行日志" ? (
             <>
-            {detail.follow_up_enabled && <ExecutionRounds key={`rounds-${detail.id}`} runId={detail.id} state={detail.state} selectJob={showShardLog} />}
+            {(detail.follow_up_enabled || detail.job_retry_enabled) && <ExecutionRounds key={`rounds-${detail.id}`} runId={detail.id} state={detail.state} selectJob={showShardLog} />}
             <div ref={logSection} tabIndex={-1}>{jobOutput}</div>
             <div className="detail-bottom-meta"><span data-testid="cleanup-state">资源清理：{cleanupStatus(detail.cleanup.state).label}</span>{["failed", "not_scheduled"].includes(detail.cleanup.state) && detail.report && <button disabled={busy} onClick={() => void action("cleanup")}>重试资源清理</button>}<ManagementDrawer title="任务标识与归档记录"><h3>状态记录</h3><ol>{detail.events?.map((event) => <li key={event.seq}>{time(event.created_at)} · {({ results_recovered: "结果恢复完成（未重跑）", accepted: "已接收", queued: "排队", preparing: "准备环境", running: "开始执行", aggregating: "汇总结果", completed: "执行完成", failed: "执行失败", cancelled: "取消确认", cancelling: "取消中", execution_unresolved: "结果待查证", execution_cleaned: "清理确认", execution_cleanup_pending: "等待清理" } as Record<string, string>)[event.type] || "状态变更"}</li>)}</ol><p>运行 ID：{detail.id}</p><CopyIdentifier value={detail.id} /><p>清理尝试：{detail.cleanup.attempt_count} 次</p><p data-testid="evaluation-validity">历史报告状态：{detail.report?.validity || "未归档"}</p><p>历史摘要不代表当前证据完整，成绩以报告核验结果为准。</p><pre className="snapshot" data-testid="evaluation-summary">{JSON.stringify(detail.report?.summary || {}, null, 2)}</pre></ManagementDrawer></div>
             </>
@@ -299,7 +305,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
                   ["执行成功", detail.report?.summary.successful_samples],
                   ["执行失败", detail.report?.summary.failed_samples],
                   ["缺测样本", detail.report?.summary.missing_samples],
-                  ["判分准确率", reportAccuracy == null ? "—" : `${formatScore(reportAccuracy)}%`],
+                  ["判分准确率", formatAccuracy(reportAccuracy)],
                   ["报告有效性", detail.report ? validityLabels[detail.report.validity] ?? "状态待确认" : "未生成"],
                 ] as const).map(([label, value]) => <div className="case-stat" key={label}>
                   <dt>{label}</dt>
@@ -340,7 +346,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
                       {datasetSampleProgress(d)?.stale && <span className="dataset-diagnostic">样本观测已过期</span>}
                     </td>
                     <td>{String(d.summary?.observed_cases ?? "—")} / {String(d.summary?.expected_cases ?? d.selected_cases ?? "—")}</td>
-                    <td>{typeof accuracy === "number" ? `${formatScore(accuracy)}%` : "—"}</td>
+                    <td>{formatAccuracy(accuracy)}</td>
                     <td>{formatDuration(d.actual_duration_sec)}</td>
                     <td><button className="link" onClick={() => showCases(d.dataset)}>查看样本</button></td>
                   </tr>;
@@ -361,12 +367,13 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
         </article>
       )}
       {followUp && <FollowUpConfirmation
-        key={JSON.stringify([followUp.runId, followUp.target, followUp.cases])} {...followUp}
+        key={JSON.stringify([followUp.runId, followUp.jobId, followUp.target, followUp.cases])} {...followUp}
         onClose={() => setFollowUp(undefined)} onAccepted={() => {
           const acceptedRun = followUp.runId;
           setFollowUp(undefined);
           setMessage("执行请求已受理，任务详情将显示本轮状态。");
           if (runId === acceptedRun) {
+            if (followUp.jobId) selectJob("");
             void apiGet<RunDetail>(`/evaluation-tasks/${encodeURIComponent(acceptedRun)}`)
               .then(setDetail).catch(() => { setDetail(null); });
           }

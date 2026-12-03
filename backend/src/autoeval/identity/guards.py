@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from fastapi import HTTPException, Request
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from autoeval.identity.models import PlatformUser, UserSession
@@ -61,17 +61,8 @@ def local_principal() -> Principal:
     )
 
 
-async def resolve_principal(request: Request) -> Principal | None:
-    """Resolve the current principal from the session cookie; None means anonymous."""
-    settings: Settings | None = getattr(request.app.state, "settings", None)
-    if settings is None:
-        # 未经过 lifespan 的轻量测试场景（如不带上下文管理器的 TestClient）：
-        # 视为本地免登录环境，避免守卫因缺失配置而干扰既有业务校验用例。
-        return local_principal()
-    if settings.auth_mode != "oauth":
-        # local 模式维持免登录开发流；测试部署若显式选择 oauth，
-        # 同样要按会话解析身份，才能验证访客/普通用户/管理员的权限边界。
-        return local_principal()
+async def _resolve_session_principal(request: Request) -> Principal | None:
+    """从会话 Cookie 解析身份；None 表示无有效会话（匿名）。"""
     raw = request.cookies.get(SESSION_COOKIE)
     if not raw:
         return None
@@ -99,8 +90,29 @@ async def resolve_principal(request: Request) -> Principal | None:
         raise HTTPException(503, "Authentication service unavailable")
     if row is None:
         return None
-    user = row[0]
-    return principal_from_user(user)
+    return principal_from_user(row[0])
+
+
+async def resolve_principal(request: Request) -> Principal | None:
+    """Resolve the current principal; None means anonymous."""
+    settings: Settings | None = getattr(request.app.state, "settings", None)
+    if settings is None:
+        # 未经过 lifespan 的轻量测试场景（如不带上下文管理器的 TestClient）：
+        # 视为本地免登录环境，避免守卫因缺失配置而干扰既有业务校验用例。
+        return local_principal()
+    if settings.auth_mode == "local":
+        # local 模式维持免登录开发流。
+        return local_principal()
+    # oauth / aiclusterhub 模式都优先按平台会话解析（管理员仍从原生入口登录）。
+    principal = await _resolve_session_principal(request)
+    if principal is not None:
+        return principal
+    if settings.auth_mode == "aiclusterhub":
+        # 局部导入避免 guards 与 aiclusterhub 之间形成循环依赖。
+        from autoeval.identity.aiclusterhub import resolve_aiclusterhub_principal
+
+        return await resolve_aiclusterhub_principal(request)
+    return None
 
 
 def principal_from_user(user: PlatformUser) -> Principal:
@@ -113,6 +125,37 @@ def principal_from_user(user: PlatformUser) -> Principal:
         avatar_url=user.avatar_url,
         role=user.role,
     )
+
+
+def actor_label(principal: Principal) -> str:
+    """资源归属标识：provider:稳定用户ID:登录名。
+
+    登录名仅供展示，可能随账号改名变化；归属判断以稳定用户 ID 为准。
+    """
+    stable = principal.id or principal.login
+    return f"{principal.provider}:{stable}:{principal.login}"
+
+
+def owner_condition(column, principal: Principal):
+    """“只看我”条件：按稳定用户 ID 前缀匹配，并兼容历史 login 记录。"""
+    if principal.provider == "aiclusterhub":
+        # Hub 接入时已使用稳定 ID，显示名可重复，也可能与历史操作员相同。
+        return column.startswith(f"{principal.provider}:{principal.id}:")
+    labels = [f"{principal.provider}:{principal.login}"]
+    if principal.provider == "local" or principal.login != "local-operator":
+        labels.append(principal.login)
+    if not principal.id:
+        return column.in_(labels)
+    labels.append(actor_label(principal))
+    return or_(column.in_(labels), column.startswith(f"{principal.provider}:{principal.id}:"))
+
+
+def owner_login(created_by: str | None) -> str:
+    """从归属标识中取出展示用登录名；兼容 provider:login 与纯 login 旧记录。"""
+    if not created_by:
+        return ""
+    parts = created_by.split(":", 2)
+    return parts[-1] if len(parts) >= 2 else created_by
 
 
 async def require_user(request: Request) -> Principal:

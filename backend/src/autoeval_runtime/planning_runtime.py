@@ -942,7 +942,7 @@ def capture_tool_log(proc, log, credential, publish):
 def execute(folder, spec):
     validate_spec(spec)
     private = folder
-    if folder.parent == Path("/var/lib/autoeval/artifacts"):
+    if str(folder.parent) in {"/var/lib/autoeval/artifacts", os.getenv("AE_RETAINED_JOB_ROOT")}:
         private = Path("/tmp") / ("autoeval-private-" + folder.name)
     agent_config_path = None
     secret_path = private / "credential.json"

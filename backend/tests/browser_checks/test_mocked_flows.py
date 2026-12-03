@@ -85,7 +85,7 @@ def test_dataset_row_opens_its_result_and_case_history(browser_page):
     expect(page.get_by_role("button", name="查看详情")).to_have_count(0)
     datasets = page.get_by_role("tab", name="数据集结果")
     datasets.click()
-    for key, score in [("B", "0%"), ("A", "100%")]:
+    for key, score in [("B", "0.00%"), ("A", "100.00%")]:
         row = page.get_by_role("row").filter(has=page.get_by_role("cell", name=key, exact=True))
         row.get_by_role("button", name="查看详情").click()
         expect(page.get_by_role("heading", name=key, exact=True)).to_be_visible()
@@ -132,7 +132,7 @@ def test_report_summary_mixed_scores_and_help(browser_page):
     page.set_viewport_size({"width": 390, "height": 844})
     page.goto(url + "/#report/chart-fixture")
     scores = page.get_by_role("table", name="各数据集成绩")
-    expect(scores.locator("tbody tr").first.locator("td").nth(1)).to_have_text("0%")
+    expect(scores.locator("tbody tr").first.locator("td").nth(1)).to_have_text("0.00%")
     expect(scores.locator("tbody tr").last.locator("td").nth(1)).to_have_text("—")
     expect(page.get_by_role("meter")).to_have_attribute("aria-valuenow", "0")
     expect(page.locator(".axis-group").last).to_contain_text("缺测")

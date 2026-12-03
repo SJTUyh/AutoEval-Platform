@@ -113,6 +113,7 @@ async def planned_run_detail(sessions, run_id):
                     PlanningArtifact.kind == "run_report",
                     PlanningArtifact.payload["run_id"].astext == str(run_id),
                 )
+                .order_by(PlanningArtifact.created_at.desc(), PlanningArtifact.id.desc())
                 .limit(1)
             )
         )
@@ -161,6 +162,7 @@ async def planned_run_report(sessions, settings, run_id):
                 PlanningArtifact.kind == "run_report",
                 PlanningArtifact.payload["run_id"].astext == str(run_id),
             )
+            .order_by(PlanningArtifact.created_at.desc(), PlanningArtifact.id.desc())
             .limit(1)
         )
         if report is None:

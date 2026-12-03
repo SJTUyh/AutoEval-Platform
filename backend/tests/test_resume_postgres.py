@@ -137,7 +137,7 @@ async def test_cancelled_scope_and_conflicting_confirmations(
         "manifest_id": str(uuid.uuid4()),
         "manifest_sha256": "b" * 64,
         "compilation_id": str(uuid.uuid4()),
-        "tool": {},
+        "tool": {"revision": "fixture-v1"},
         "subset_scope": "lite",
         "samples": [
             {"sample_id": f"q{i}", "tool_case_id": str(i), "sha256": digest({"fixture": i})}
@@ -163,6 +163,7 @@ async def test_cancelled_scope_and_conflicting_confirmations(
             "target": {"model": "fixture", "base_url": "https://fixture.invalid"},
         },
         "resource": {
+            "planning_container": ["fixture-container", "fixture-image"],
             "node_id": "fixture", "cpu_cores": 8, "mem_mb": 16000,
             "disk_gb": 100, "network_available": 1,
         },
@@ -206,6 +207,12 @@ async def test_cancelled_scope_and_conflicting_confirmations(
             pass
 
     class Executor:
+        container_id = "fixture-container"
+        image_id = "fixture-image"
+
+        async def validate(self, spec):
+            assert spec["kind"] == "framework_smoke"
+
         async def submit(self, spec, key):
             contract = spec.get("case_contract") or spec["harbor_dispatch_contract"]
             if contract["dataset"] == "GPQA":
@@ -286,6 +293,7 @@ async def test_cancelled_scope_and_conflicting_confirmations(
     if not live_storage:
         monkeypatch.setattr("autoeval.catalog.datasets.storage", lambda _: Storage())
     monkeypatch.setattr("autoeval.evaluation.orchestration.transport", fixture_adapter)
+    monkeypatch.setattr("autoeval.evaluation.resume_preview.transport", fixture_adapter)
     monkeypatch.setattr(
         "autoeval.evaluation.orchestration.FileSecretStore.get", lambda *_: "fixture-secret"
     )
@@ -501,6 +509,7 @@ async def test_cancelled_scope_and_conflicting_confirmations(
                 assert report["round"] == 2
                 assert report["datasets"][0]["summary"]["expected_samples"] == 10
                 assert report["datasets"][1]["summary"]["accuracy"] == 100
+
                 assert report["summary"]["missing_samples"] == 4
                 assert report["historical_task_state"] == "cancelled"
                 preview = (await client.get(f"{base}/resume-preview")).json()["data"]
@@ -737,6 +746,31 @@ async def test_cancelled_scope_and_conflicting_confirmations(
                 assert report["datasets"][0]["summary"]["expected_samples"] == 10
                 assert report["datasets"][0]["case_index"][1] == original_index[1]
                 assert report["datasets"][1]["summary"]["accuracy"] == 100
+
+                async with app.state.sessions() as session:
+                    source_job = await session.scalar(select(ExecutionShard).join(ExecutionRound)
+                        .where(ExecutionRound.number == 6))
+                endpoint = f"{base}/jobs/{source_job.id}/retry"
+                preview = (await client.get(endpoint + "-preview")).json()["data"]
+                assert preview["job"]["job_round"] == 6 and preview["source_round"] == 8
+                assert preview["sample_count"] == 1 and not preview["blockers"]
+                confirmation = {k: preview[k] for k in ("source_round", "scope_sha256")}
+                replies = await asyncio.gather(*(
+                    client.post(endpoint, json=confirmation, headers={"Idempotency-Key": key})
+                    for key in ("replay-a", "replay-b")
+                ))
+                assert [r.json()["data"]["round"] for r in replies] == [9, 9]
+                async with app.state.sessions() as session:
+                    new_job = await session.scalar(select(ExecutionShard).join(ExecutionRound)
+                        .where(ExecutionRound.number == 9))
+                    assert new_job.payload == source_job.payload and new_job.id != source_job.id
+                before = len(submission_calls)
+                await execute(app.state.sessions, settings, run_id, round_id=new_job.round_id)
+                assert [submitted[k] for k in submission_calls[before:]] == [{"0": "q0"}]
+                new_report = (await client.get(f"{base}/report")).json()["data"]
+                assert new_report["round"] == 9
+                assert new_report["datasets"][1] == report["datasets"][1]
+                assert new_report["datasets"][0]["case_index"][1:] == report["datasets"][0]["case_index"][1:]
     finally:
         try:
             if bucket_created:

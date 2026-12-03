@@ -17,7 +17,12 @@ from autoeval.catalog.benchmarks import compare_baseline
 from autoeval.catalog.datasets import read_manifest
 from autoeval.catalog.models import BenchmarkBaseline
 from autoeval.evaluation.models import EvaluationReport
-from autoeval.identity.guards import Principal, require_admin
+from autoeval.identity.guards import (
+    Principal,
+    owner_condition,
+    require_admin,
+    require_user,
+)
 from autoeval.infrastructure.audit import record_audit
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.infrastructure.responses import Envelope, TotalPageEnvelope
@@ -28,6 +33,7 @@ router = APIRouter(prefix="/api/autoeval/v1/reports", tags=["reports"])
 
 # 审核与撤销是治理操作：仅管理员可执行（矩阵约定），普通用户对报告只读
 ADMIN_GUARD = Depends(require_admin)
+USER_GUARD = Depends(require_user)
 
 
 class ReportView(BaseModel):
@@ -38,6 +44,9 @@ class ReportView(BaseModel):
     run_id: str
     execution_kind: str
     created_at: str
+    updated_at: str
+    created_by: str
+    created_by_name: str
     validity: str
     evidence_status: str
     summary: dict
@@ -118,6 +127,8 @@ async def catalog(
     query: str | None = None,
     review_status: str | None = None,
     task_type: Literal["accuracy", "performance", "other"] | None = None,
+    mine: bool = False,
+    principal: Principal = USER_GUARD,
 ):
 
     if offset < 0 or not 1 <= limit <= 200:
@@ -147,6 +158,10 @@ async def catalog(
             )
             if review_status:
                 catalog_query = catalog_query.where(EvaluationReport.review_status == review_status)
+            if mine:
+                catalog_query = catalog_query.where(
+                    owner_condition(EvaluationRun.created_by, principal)
+                )
             if task_type:
                 catalog_query = catalog_query.where(
                     task_type_expression(RunSnapshot.canonical_body) == task_type

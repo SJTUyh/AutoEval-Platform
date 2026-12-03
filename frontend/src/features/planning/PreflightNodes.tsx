@@ -1,13 +1,13 @@
 import { TableWrap } from "../../shared/ui/TableWrap";
 import type { SshHost } from "./sshHosts";
 
-const stages = {
+export const preflightStages = {
   started: "Worker 已接手预检", resumed: "Worker 已恢复预检",
   preparing: "准备临时容器", checking: "校验工具与数据",
   cleaning: "回收临时容器", passed: "预检通过", reused: "复用已通过记录", blocked: "存在阻塞", failed: "预检失败",
 };
 export type PreflightEvidence = { container_id: string; checked_at: string; source_job_id: string };
-type ProgressEvent = { stage: keyof typeof stages; at: string; dataset: string | null } & Partial<PreflightEvidence>;
+type ProgressEvent = { stage: keyof typeof preflightStages; at: string; dataset: string | null } & Partial<PreflightEvidence>;
 export type PreflightProgress = { assignments: Record<string, string>; events: ProgressEvent[] };
 type NodeJob = {
   id: string; state: string; created_at?: string; updated_at?: string;
@@ -43,7 +43,7 @@ export function PreflightNodes({ hosts, selectedIds, datasets, job }: {
     const resourceId = check?.assigned_resource_id ?? progress?.assignments[dataset];
     const event = latest.get(dataset);
     const stage = check && event?.stage !== "reused" ? (check.blocking_reasons.length ? "blocked" : "passed") : event?.stage;
-    const status = stage ? stages[stage] : job.state === "pending" ? "排队中"
+    const status = stage ? preflightStages[stage] : job.state === "pending" ? "排队中"
       : !running ? "无检查结果" : progress ? "等待检查" : "等待进度上报";
     const container = check?.preflight_evidence?.container_id ?? containers.get(dataset);
     return { dataset, resourceId, stage, status, at: event?.at, container };
@@ -74,7 +74,7 @@ export function PreflightNodes({ hosts, selectedIds, datasets, job }: {
       <ol aria-label="环境检查记录，最新在前">
         {!running && job.updated_at && <li><time>{clockTime(job.updated_at)}</time>预检结束</li>}
         {events.slice().reverse().map((event, index) => <li key={events.length - index}>
-          <time dateTime={event.at}>{clockTime(event.at)}</time>{event.dataset && event.dataset + " · "}{stages[event.stage]}
+          <time dateTime={event.at}>{clockTime(event.at)}</time>{event.dataset && event.dataset + " · "}{preflightStages[event.stage]}
           {event.stage === "reused" && event.checked_at && `（原检查 ${clockTime(event.checked_at)}）`}
         </li>)}
         {job.created_at && <li><time>{clockTime(job.created_at)}</time>预检已入队</li>}

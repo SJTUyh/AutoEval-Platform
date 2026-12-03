@@ -18,8 +18,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
 from autoeval.identity.guards import Principal, require_admin
-from autoeval.identity.models import PasswordCredential, PlatformUser, UserSession
+from autoeval.identity.models import (
+    PasswordCredential,
+    PlatformUser,
+    UserSession,
+    active_superadmins,
+)
 from autoeval.identity.passwords import hash_password
+from autoeval.identity.providers import available_providers
 from autoeval.identity.schemas import AdminConfigView, AdminUserView, CreatePasswordUser
 from autoeval.infrastructure.audit import record_audit
 from autoeval.infrastructure.config import Settings
@@ -194,13 +200,10 @@ async def update_user(
         async with request.app.state.sessions() as session:
             # 单一查询、按 id 排序锁定全部有效超管行：并发角色/停用操作在此串行化，
             # 后续“最后一位有效超管”校验读的是锁内行，不会被 TOCTOU 竞态绕过。
+            # AiClusterHub 透传账号无法从原生入口登录后台，不计入有效超管。
             locked_superadmins = list(
                 await session.scalars(
-                    select(PlatformUser)
-                    .where(
-                        PlatformUser.role == "superadmin",
-                        PlatformUser.suspended_at.is_(None),
-                    )
+                    active_superadmins(available_providers(request.app.state.settings))
                     .order_by(PlatformUser.id)
                     .with_for_update()
                 )
@@ -210,6 +213,10 @@ async def update_user(
                 raise HTTPException(404, "用户不存在")
             changes: dict[str, Any] = {}
             if patch.role is not None and patch.role != target.role:
+                # AiClusterHub 透传账号不能提升角色：它们无法从原生入口登录后台，
+                # 提升后既不能提供管理能力，还会让“最后一位有效超管”判断失真。
+                if target.provider == "aiclusterhub" and patch.role != "regular":
+                    raise HTTPException(403, "AiClusterHub 接入账号固定为普通用户，不能提升角色")
                 # 角色调整收归超管；唯一例外：管理员可以把自己降级为普通用户
                 # （不能提拔任何人、不能动其他管理员、不能动超管）。
                 self_demotion = (
@@ -219,7 +226,11 @@ async def update_user(
                 )
                 if principal.role != "superadmin" and not self_demotion:
                     raise HTTPException(403, "仅超级管理员可以调整角色")
-                if target.role == "superadmin" and patch.role != "superadmin":
+                if (
+                    target.role == "superadmin"
+                    and patch.role != "superadmin"
+                    and target.provider != "aiclusterhub"
+                ):
                     _ensure_not_last_superadmin(locked_superadmins, target.id, action="降级")
                 changes["role"] = {"from": target.role, "to": patch.role}
                 target.role = patch.role

@@ -270,9 +270,14 @@ export function EvaluationConsole({ profiles, setProfiles, notify }: {
                     config_key: key,
                     display_name: name,
                     version: row.version,
+                    latest_version: row.version,
                     version_label: version,
                     kind: "custom",
                     content_hash: row.content_hash,
+                    created_by: row.created_by,
+                    created_by_name: row.created_by_name,
+                    created_at: row.created_at,
+                    updated_at: row.updated_at,
                     approval_status: "not_required",
                     source_url: null,
                     source_revision: null,
@@ -289,6 +294,13 @@ export function EvaluationConsole({ profiles, setProfiles, notify }: {
                     persistedVersion: row.version,
                     versions: [version],
                     items: ["GPQA"],
+                    versionMeta: {
+                      [version]: {
+                        createdBy: row.created_by_name,
+                        createdAt: row.created_at,
+                        updatedAt: row.updated_at,
+                      },
+                    },
                     data: { [version]: structuredClone(items) },
                   }]);
                   configs.retry();
