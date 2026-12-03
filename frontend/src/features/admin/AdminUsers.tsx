@@ -192,7 +192,7 @@ export function AdminUsers({
                         </span>
                       </span>
                     </td>
-                    <td>{({ password: "用户名", github: "GitHub", gitcode: "GitCode" })[user.provider] ?? user.provider}</td>
+                    <td>{({ password: "用户名", github: "GitHub", gitcode: "GitCode", aiclusterhub: "AiClusterHub" })[user.provider] ?? user.provider}</td>
                     <td>{user.email || "—"}</td>
                     <td>
                       <select

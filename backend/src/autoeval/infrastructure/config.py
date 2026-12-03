@@ -23,7 +23,9 @@ class Settings(BaseSettings):
     planning_container_config: str | None = None
     model_config = SettingsConfigDict(env_prefix="AE_", env_file=".env", extra="ignore")
     environment: Literal["development", "test", "production"] = "development"
-    auth_mode: Literal["local", "oauth"] = "local"
+    auth_mode: Literal["local", "oauth", "aiclusterhub"] = "local"
+    # AiClusterHub 对接层注入的预共享 token：仅 auth_mode=aiclusterhub 时使用
+    aiclusterhub_token: SecretStr = SecretStr("")
     # 逗号分隔的纯文本列表（NoDecode 跳过 pydantic-settings 的 JSON 解码）
     oauth_enabled_providers: Annotated[list[str], NoDecode] = ["github", "gitcode"]
     # 首管理员引导白名单：provider:provider_uid（稳定标识，而非可变登录名）
@@ -75,17 +77,43 @@ class Settings(BaseSettings):
             return [item.strip() for item in value.split(",") if item.strip()]
         return value
 
+    def _ensure_secure_public_endpoints(self) -> None:
+        """生产环境的 state/会话 Cookie 带 Secure 标记，只有 HTTPS 才能携带；
+        同时拒绝回环地址（本机调试配置误带进生产会导致登录回调失败）。"""
+        loopback_hosts = {"localhost", "127.0.0.1", "::1"}
+        for label, value in (
+            ("frontend origin", self.frontend_origin),
+            ("OAuth redirect base", self.oauth_redirect_base),
+        ):
+            parsed = urllib.parse.urlsplit(value)
+            if parsed.scheme != "https":
+                raise ValueError(
+                    f"Production requires an HTTPS {label}: "
+                    "secure session cookies are not sent over plain HTTP"
+                )
+            if not parsed.hostname or parsed.hostname in loopback_hosts:
+                raise ValueError(f"Production requires a public {label}")
+
     @model_validator(mode="after")
     def production_identity_config(self):
-        # 免登录（local）模式仅限开发/测试环境；正式环境必须走 OAuth：
-        # 至少配置一个平台的完整应用凭据，且前端源/回调必须是非本机地址，
-        # 否则拒绝启动（维护接口自然随之受限，data workbench 亦拒绝生产环境）。
+        # AiClusterHub 模式必须持有预共享 token，否则无法校验对接层透传身份。
+        if self.auth_mode == "aiclusterhub" and not self.aiclusterhub_token.get_secret_value():
+            raise ValueError(
+                "AiClusterHub auth mode requires AE_AICLUSTERHUB_TOKEN to be configured"
+            )
         if self.environment != "production":
             return self
-        if self.auth_mode != "oauth":
+        if self.auth_mode == "local":
+            # 免登录（local）模式仅限开发/测试环境。
             raise ValueError(
                 "Production requires OAuth identity; AE_AUTH_MODE=local is development only"
             )
+        if self.auth_mode == "aiclusterhub":
+            # 由 AiClusterHub 对接层注入 token 与用户头，不依赖 OAuth provider 凭据，
+            # 但前端源与回调地址仍需为非本机的 HTTPS 地址。
+            self._ensure_secure_public_endpoints()
+            return self
+        # oauth 模式：至少配置一个平台的完整应用凭据，否则拒绝启动。
         enabled = set(self.oauth_enabled_providers)
         providers_ready = (
             "github" in enabled
@@ -101,24 +129,11 @@ class Settings(BaseSettings):
                 "Production OAuth requires at least one fully configured enabled provider "
                 "(matching credentials for a provider listed in AE_OAUTH_ENABLED_PROVIDERS)"
             )
-        # 生产环境的 state/会话 Cookie 带 Secure 标记，只有 HTTPS 才能携带；
-        # 同时拒绝回环地址（本机调试配置误带进生产会导致登录回调失败）。
-        loopback_hosts = {"localhost", "127.0.0.1", "::1"}
-        for label, value in (
-            ("frontend origin", self.frontend_origin),
-            ("OAuth redirect base", self.oauth_redirect_base),
+        self._ensure_secure_public_endpoints()
+        if (
+            urllib.parse.urlsplit(self.frontend_origin).hostname
+            != urllib.parse.urlsplit(self.oauth_redirect_base).hostname
         ):
-            parsed = urllib.parse.urlsplit(value)
-            if parsed.scheme != "https":
-                raise ValueError(
-                    f"Production requires an HTTPS {label}: "
-                    "secure session cookies are not sent over plain HTTP"
-                )
-            if not parsed.hostname or parsed.hostname in loopback_hosts:
-                raise ValueError(f"Production requires a public {label}")
-        if urllib.parse.urlsplit(self.frontend_origin).hostname != urllib.parse.urlsplit(
-            self.oauth_redirect_base
-        ).hostname:
             raise ValueError(
                 "AE_FRONTEND_ORIGIN and AE_OAUTH_REDIRECT_BASE must use the same hostname "
                 "for OAuth state and session cookies"

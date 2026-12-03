@@ -61,17 +61,8 @@ def local_principal() -> Principal:
     )
 
 
-async def resolve_principal(request: Request) -> Principal | None:
-    """Resolve the current principal from the session cookie; None means anonymous."""
-    settings: Settings | None = getattr(request.app.state, "settings", None)
-    if settings is None:
-        # 未经过 lifespan 的轻量测试场景（如不带上下文管理器的 TestClient）：
-        # 视为本地免登录环境，避免守卫因缺失配置而干扰既有业务校验用例。
-        return local_principal()
-    if settings.auth_mode != "oauth":
-        # local 模式维持免登录开发流；测试部署若显式选择 oauth，
-        # 同样要按会话解析身份，才能验证访客/普通用户/管理员的权限边界。
-        return local_principal()
+async def _resolve_session_principal(request: Request) -> Principal | None:
+    """从会话 Cookie 解析身份；None 表示无有效会话（匿名）。"""
     raw = request.cookies.get(SESSION_COOKIE)
     if not raw:
         return None
@@ -99,8 +90,29 @@ async def resolve_principal(request: Request) -> Principal | None:
         raise HTTPException(503, "Authentication service unavailable")
     if row is None:
         return None
-    user = row[0]
-    return principal_from_user(user)
+    return principal_from_user(row[0])
+
+
+async def resolve_principal(request: Request) -> Principal | None:
+    """Resolve the current principal; None means anonymous."""
+    settings: Settings | None = getattr(request.app.state, "settings", None)
+    if settings is None:
+        # 未经过 lifespan 的轻量测试场景（如不带上下文管理器的 TestClient）：
+        # 视为本地免登录环境，避免守卫因缺失配置而干扰既有业务校验用例。
+        return local_principal()
+    if settings.auth_mode == "local":
+        # local 模式维持免登录开发流。
+        return local_principal()
+    # oauth / aiclusterhub 模式都优先按平台会话解析（管理员仍从原生入口登录）。
+    principal = await _resolve_session_principal(request)
+    if principal is not None:
+        return principal
+    if settings.auth_mode == "aiclusterhub":
+        # 局部导入避免 guards 与 aiclusterhub 之间形成循环依赖。
+        from autoeval.identity.aiclusterhub import resolve_aiclusterhub_principal
+
+        return await resolve_aiclusterhub_principal(request)
+    return None
 
 
 def principal_from_user(user: PlatformUser) -> Principal:
