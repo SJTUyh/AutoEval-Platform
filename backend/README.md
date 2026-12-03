@@ -40,6 +40,14 @@ FastAPI 提供接口，Temporal 执行工作流与活动，PostgreSQL 保存业�
 两者均接收 JSON 字段 `username`、`password`。登录后使用与 OAuth 相同的会话和退出入口。
 第三方入口按 `AE_OAUTH_ENABLED_PROVIDERS` 和对应应用凭据启用，缺少配置时按钮显示「未配置」。
 
+### AiClusterHub 对接模式
+
+`AE_AUTH_MODE=aiclusterhub` 用于作为 AiClusterHub 子应用运行：对接层注入 `X-AE-Auth-Token`
+与 `X-AE-User-*` 后自动建立普通用户，前端跳过登录页；管理员仍可从原生入口使用用户名密码登录。
+该模式必须配置 `AE_AICLUSTERHUB_TOKEN`，并与对接层的 `AE_AUTH_TOKEN` 保持一致。
+完整配置、部署、验证与回滚步骤见 [AiClusterHub 认证模式部署指南](../docs/aiclusterhub-auth-mode.md)。
+
+
 身份和权限数据库专项使用 `AE_INFRA_TEST=1` 和 `AE_INFRA_DATABASE_URL`。
 先将 `AE_DATABASE_URL` 指向同一隔离 PostgreSQL 并在 `backend/` 执行
 `uv run alembic upgrade head`。报告证据专项还需可写的测试用 S3 桶。
