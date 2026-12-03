@@ -4,7 +4,7 @@ import uuid
 from typing import Literal
 
 from botocore.exceptions import BotoCoreError, ClientError
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 from sqlalchemy import String, cast, func, or_, select
 
@@ -22,6 +22,13 @@ from autoeval.evaluation.service import (
     planned_run_report,
 )
 from autoeval.evaluation.submission import submit_planned_run
+from autoeval.identity.guards import (
+    Principal,
+    actor_label,
+    owner_condition,
+    owner_login,
+    require_user,
+)
 from autoeval.infrastructure.models import EvaluationRun, RunEvent, RunSnapshot
 from autoeval.infrastructure.responses import (
     Accepted,
@@ -78,6 +85,9 @@ class TaskListItem(BaseModel):
     id: str
     state: str
     created_at: str
+    updated_at: str
+    created_by: str
+    created_by_name: str
     report_id: str | None
     remote_model: str | None
     resource_kind: str | None
@@ -87,6 +97,7 @@ class TaskListItem(BaseModel):
 
 
 router = APIRouter(prefix="/api/autoeval/v1/evaluation-tasks", tags=["evaluation tasks"])
+USER_GUARD = Depends(require_user)
 SCOPES = ["local-operator:evaluation", "local-operator:orchestration"]
 READ_SCOPES = [*SCOPES, "local-operator:unified-fixture"]
 
@@ -266,7 +277,10 @@ async def retry_case(
 
 @router.post("", status_code=202, response_model=Envelope[SubmittedRun])
 async def submit(
-    body: SubmitTask | PerformanceTask, request: Request, idempotency_key: str = Header(min_length=1, max_length=256)
+    body: SubmitTask | PerformanceTask,
+    request: Request,
+    idempotency_key: str = Header(min_length=1, max_length=256),
+    principal: Principal = USER_GUARD,
 ):
     # No Planner job/plan ID is accepted. Final parameters are validated and frozen normally.
     inputs = body if isinstance(body, PerformanceTask) else PlanInput(**body.model_dump(), recommend=False)
@@ -276,6 +290,7 @@ async def submit(
         inputs,
         None,
         idempotency_key,
+        actor=actor_label(principal),
     )
     return envelope(data, request)
 
@@ -289,6 +304,8 @@ async def list_tasks(
     resource_kind: str | None = None,
     query: str = "",
     include_test: bool = False,
+    mine: bool = False,
+    principal: Principal = USER_GUARD,
 ):
     if offset < 0 or not 1 <= limit <= 200:
         raise HTTPException(422, "Invalid pagination")
@@ -318,9 +335,17 @@ async def list_tasks(
                 body["remote_model"].astext.ilike(term, escape="\\"),
             )
         )
+    if mine:
+        conditions.append(owner_condition(EvaluationRun.created_by, principal))
+    updated_at = (
+        select(func.max(RunEvent.created_at))
+        .where(RunEvent.run_id == EvaluationRun.id)
+        .correlate(EvaluationRun)
+        .scalar_subquery()
+    )
     async with request.app.state.sessions() as session:
         base = (
-            select(EvaluationRun, RunSnapshot, EvaluationReport.id)
+            select(EvaluationRun, RunSnapshot, EvaluationReport.id, updated_at)
             .join(RunSnapshot, RunSnapshot.run_id == EvaluationRun.id)
             .outerjoin(
                 EvaluationReport,
@@ -364,6 +389,9 @@ async def list_tasks(
                         "id": str(r.id),
                         "state": r.state,
                         "created_at": r.created_at.isoformat(),
+                        "updated_at": (updated or r.created_at).isoformat(),
+                        "created_by": r.created_by,
+                        "created_by_name": owner_login(r.created_by),
                         "report_id": str(report_id) if report_id else None,
                         "remote_model": s.canonical_body.get("remote_model"),
                         "resource_kind": s.canonical_body.get("resource_kind"),
@@ -382,7 +410,7 @@ async def list_tasks(
                         ]
                         or [s.canonical_body.get("dataset_key", "GPQA")],
                     }
-                    for r, s, report_id in rows[:limit]
+                    for r, s, report_id, updated in rows[:limit]
                 ],
                 request,
             ),

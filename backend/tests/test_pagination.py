@@ -121,7 +121,7 @@ def compiled(statement):
 @pytest.mark.parametrize(
     ("handler", "rows"),
     [
-        (list_configs, config_rows()),
+        (list_configs, [(row, row.version) for row in config_rows()]),
         (list_models, model_rows()),
         (list_targets, target_rows()),
         (list_resources, resource_rows()),

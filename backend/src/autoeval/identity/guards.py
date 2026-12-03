@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from fastapi import HTTPException, Request
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from autoeval.identity.models import PlatformUser, UserSession
@@ -113,6 +113,32 @@ def principal_from_user(user: PlatformUser) -> Principal:
         avatar_url=user.avatar_url,
         role=user.role,
     )
+
+
+def actor_label(principal: Principal) -> str:
+    """资源归属标识：provider:稳定用户ID:登录名。
+
+    登录名仅供展示，可能随账号改名变化；归属判断以稳定用户 ID 为准。
+    """
+    stable = principal.id or principal.login
+    return f"{principal.provider}:{stable}:{principal.login}"
+
+
+def owner_condition(column, principal: Principal):
+    """“只看我”条件：按稳定用户 ID 前缀匹配，并兼容历史 login 记录。"""
+    labels = [f"{principal.provider}:{principal.login}", principal.login]
+    if not principal.id:
+        return column.in_(labels)
+    labels.append(actor_label(principal))
+    return or_(column.in_(labels), column.startswith(f"{principal.provider}:{principal.id}:"))
+
+
+def owner_login(created_by: str | None) -> str:
+    """从归属标识中取出展示用登录名；兼容 provider:login 与纯 login 旧记录。"""
+    if not created_by:
+        return ""
+    parts = created_by.split(":")
+    return parts[-1] if len(parts) >= 2 else created_by
 
 
 async def require_user(request: Request) -> Principal:

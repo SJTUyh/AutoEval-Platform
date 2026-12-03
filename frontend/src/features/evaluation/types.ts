@@ -32,6 +32,7 @@ export type Profile = {
   official: boolean;
   versions: string[];
   items: string[];
+  versionMeta?: Record<string, { createdBy: string; createdAt: string; updatedAt: string }>;
   data?: Record<string, Record<string, Param>>;
 };
 

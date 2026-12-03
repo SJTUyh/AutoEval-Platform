@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import case, select, text
 from sqlalchemy.dialects.postgresql import insert
@@ -28,6 +28,7 @@ from autoeval.evaluation.service import (
     planned_run_report,
 )
 from autoeval.evaluation.submission import submit_planned_run
+from autoeval.identity.guards import Principal, actor_label, require_user
 from autoeval.infrastructure.responses import (
     Accepted,
     Envelope,
@@ -153,6 +154,7 @@ class AppliedPlan(BaseModel):
 
 router = APIRouter(prefix="/api/autoeval/v1/planning", tags=["task planning"])
 router.include_router(standard_selection_router)
+USER_GUARD = Depends(require_user)
 
 class CompilationName(Strict):
     name: str = Field(min_length=1, max_length=128)
@@ -841,6 +843,7 @@ async def submit_run(
     request: Request,
     idempotency_key: str = Header(min_length=1, max_length=256),
     execution_plan_id: uuid.UUID | None = None,
+    principal: Principal = USER_GUARD,
 ):
     data = await submit_planned_run(
         request.app.state.sessions,
@@ -848,6 +851,7 @@ async def submit_run(
         body,
         execution_plan_id,
         idempotency_key,
+        actor=actor_label(principal),
     )
     return envelope(data, request)
 

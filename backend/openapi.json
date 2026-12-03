@@ -3254,6 +3254,16 @@
               "default": false,
               "title": "Include Test"
             }
+          },
+          {
+            "name": "mine",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Mine"
+            }
           }
         ],
         "responses": {
@@ -4087,6 +4097,16 @@
               "type": "boolean",
               "default": false,
               "title": "Include Test"
+            }
+          },
+          {
+            "name": "mine",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Mine"
             }
           }
         ],
@@ -6553,6 +6573,16 @@
               ],
               "title": "Task Type"
             }
+          },
+          {
+            "name": "mine",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Mine"
+            }
           }
         ],
         "responses": {
@@ -8011,6 +8041,11 @@
       },
       "ConfigListItem": {
         "properties": {
+          "latest_version": {
+            "type": "integer",
+            "title": "Latest Version",
+            "description": "该配置所有版本中的最新版本号，用于保存时的并发校验"
+          },
           "id": {
             "type": "string",
             "title": "Id"
@@ -8038,6 +8073,22 @@
           "content_hash": {
             "type": "string",
             "title": "Content Hash"
+          },
+          "created_by": {
+            "type": "string",
+            "title": "Created By"
+          },
+          "created_by_name": {
+            "type": "string",
+            "title": "Created By Name"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
           },
           "source_url": {
             "anyOf": [
@@ -8105,6 +8156,7 @@
         },
         "type": "object",
         "required": [
+          "latest_version",
           "id",
           "config_key",
           "display_name",
@@ -8112,6 +8164,10 @@
           "version_label",
           "kind",
           "content_hash",
+          "created_by",
+          "created_by_name",
+          "created_at",
+          "updated_at",
           "source_url",
           "source_revision",
           "source_sha256",
@@ -8411,6 +8467,22 @@
           "content_hash": {
             "type": "string",
             "title": "Content Hash"
+          },
+          "created_by": {
+            "type": "string",
+            "title": "Created By"
+          },
+          "created_by_name": {
+            "type": "string",
+            "title": "Created By Name"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
           }
         },
         "type": "object",
@@ -8418,7 +8490,11 @@
           "id",
           "config_key",
           "version",
-          "content_hash"
+          "content_hash",
+          "created_by",
+          "created_by_name",
+          "created_at",
+          "updated_at"
         ],
         "title": "CreatedConfig"
       },
@@ -11696,6 +11772,18 @@
             "type": "string",
             "title": "Created At"
           },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          },
+          "created_by": {
+            "type": "string",
+            "title": "Created By"
+          },
+          "created_by_name": {
+            "type": "string",
+            "title": "Created By Name"
+          },
           "validity": {
             "type": "string",
             "title": "Validity"
@@ -11819,6 +11907,9 @@
           "run_id",
           "execution_kind",
           "created_at",
+          "updated_at",
+          "created_by",
+          "created_by_name",
           "validity",
           "evidence_status",
           "summary",
@@ -12636,6 +12727,18 @@
             "type": "string",
             "title": "Created At"
           },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          },
+          "created_by": {
+            "type": "string",
+            "title": "Created By"
+          },
+          "created_by_name": {
+            "type": "string",
+            "title": "Created By Name"
+          },
           "report_id": {
             "anyOf": [
               {
@@ -12700,6 +12803,9 @@
           "id",
           "state",
           "created_at",
+          "updated_at",
+          "created_by",
+          "created_by_name",
           "report_id",
           "remote_model",
           "resource_kind",

@@ -67,7 +67,8 @@ const allMenus = [...menus, ...adminMenus];
 export function App() {
   const [initialTarget, setInitialTarget] = useState("");
   const [page, setPage] = useState(location.hash.slice(1) || "console");
-  const [profiles, setProfiles] = useProfiles(page === "config" || page.startsWith("config/"));
+  const [configOwner, setConfigOwner] = useState("all");
+  const [profiles, setProfiles] = useProfiles(page === "config" || page.startsWith("config/"), configOwner === "mine");
   const [executorFilesEnabled, setExecutorFilesEnabled] = useState(false);
   const [workbenchEnabled, setWorkbenchEnabled] = useState(false);
   const [candidateScoresOpen, setCandidateScoresOpen] = useState(false);
@@ -301,7 +302,7 @@ export function App() {
           {import.meta.env.DEV && <ManagementDrawer title="标准仓输入与版本"><StandardInputs /></ManagementDrawer>}
         </div>}
         {(page === "config" || (page.startsWith("config/") && !poolPage)) && (
-          <Configurations profiles={profiles} setProfiles={setProfiles} go={go} notify={setToast} />
+          <Configurations profiles={profiles} setProfiles={setProfiles} go={go} notify={setToast} owner={configOwner} onOwnerChange={setConfigOwner} />
         )}
         {evaluationPage && (
           <div className="stack evaluation-tasks">

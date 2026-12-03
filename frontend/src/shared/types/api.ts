@@ -2468,6 +2468,11 @@ export interface components {
         };
         /** ConfigListItem */
         ConfigListItem: {
+            /**
+             * Latest Version
+             * @description 该配置所有版本中的最新版本号，用于保存时的并发校验
+             */
+            latest_version: number;
             /** Id */
             id: string;
             /** Config Key */
@@ -2482,6 +2487,14 @@ export interface components {
             kind: string;
             /** Content Hash */
             content_hash: string;
+            /** Created By */
+            created_by: string;
+            /** Created By Name */
+            created_by_name: string;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
             /** Source Url */
             source_url: string | null;
             /** Source Revision */
@@ -2608,6 +2621,14 @@ export interface components {
             version: number;
             /** Content Hash */
             content_hash: string;
+            /** Created By */
+            created_by: string;
+            /** Created By Name */
+            created_by_name: string;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
         };
         /** CredentialInput */
         CredentialInput: {
@@ -3792,6 +3813,12 @@ export interface components {
             execution_kind: string;
             /** Created At */
             created_at: string;
+            /** Updated At */
+            updated_at: string;
+            /** Created By */
+            created_by: string;
+            /** Created By Name */
+            created_by_name: string;
             /** Validity */
             validity: string;
             /** Evidence Status */
@@ -4147,6 +4174,12 @@ export interface components {
             state: string;
             /** Created At */
             created_at: string;
+            /** Updated At */
+            updated_at: string;
+            /** Created By */
+            created_by: string;
+            /** Created By Name */
+            created_by_name: string;
             /** Report Id */
             report_id: string | null;
             /** Remote Model */
@@ -6339,6 +6372,7 @@ export interface operations {
                 resource_kind?: string | null;
                 query?: string;
                 include_test?: boolean;
+                mine?: boolean;
             };
             header?: never;
             path?: never;
@@ -6860,6 +6894,7 @@ export interface operations {
                 limit?: number;
                 config_id?: string | null;
                 include_test?: boolean;
+                mine?: boolean;
             };
             header?: never;
             path?: never;
@@ -8383,6 +8418,7 @@ export interface operations {
                 query?: string | null;
                 review_status?: string | null;
                 task_type?: ("accuracy" | "performance" | "other") | null;
+                mine?: boolean;
             };
             header?: never;
             path?: never;

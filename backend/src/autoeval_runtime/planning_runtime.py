@@ -944,6 +944,7 @@ def execute(folder, spec):
     private = folder
     if str(folder.parent) in {"/var/lib/autoeval/artifacts", os.getenv("AE_RETAINED_JOB_ROOT")}:
         private = Path("/tmp") / ("autoeval-private-" + folder.name)
+    agent_config_path = None
     secret_path = private / "credential.json"
     key = json.loads(secret_path.read_text())["value"]
     try:
@@ -1096,6 +1097,26 @@ def execute(folder, spec):
                     **(params.get("agent_env") or {}),
                     "LITELLM_LOCAL_MODEL_COST_MAP": "True",
                 }
+            kwargs = params.get("agent_kwargs") or {}
+            if (
+                spec["compilation"]["adaptor_revision"] == DEEPSWE_ADAPTOR
+                and params.get("agent_name") == "mini-swe-agent"
+                and not params.get("agent_import_path")
+                and params.get("dataset_abbr") == "harbor_deepswe-v1.1"
+                and kwargs.get("config") is not None
+            ):
+                inline = kwargs["config"]
+                if not isinstance(inline, dict) or kwargs.get("config_file") is not None:
+                    raise ValueError("Expected one inline MiniSweAgent configuration mapping")
+                # MMEngine wraps inline mappings in ConfigDict, which Harbor's YAML
+                # dumper cannot serialize. Harbor accepts the same JSON via config_file.
+                with tempfile.NamedTemporaryFile(
+                    mode="w", encoding="utf-8", dir=private, suffix=".json", delete=False
+                ) as agent_config:
+                    agent_config_path = Path(agent_config.name)
+                    json.dump(inline, agent_config, ensure_ascii=False, allow_nan=False)
+                # An absent key makes AISBench inject its default inline config.
+                kwargs.update(config=None, config_file=str(agent_config_path))
             harbor_contract = spec.get("harbor_dispatch_contract")
             if harbor_contract:
                 with (compatibility / "sitecustomize.py").open("a", encoding="utf-8") as stream:
@@ -1230,6 +1251,8 @@ def execute(folder, spec):
             Path(stream.name).replace(folder / "result.json")
         raise
     finally:
+        if agent_config_path is not None:
+            agent_config_path.unlink(missing_ok=True)
         secret_path.unlink(missing_ok=True)
         (private / "private-config.json").unlink(missing_ok=True)
 

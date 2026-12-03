@@ -65,6 +65,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
   const [includeTest, setIncludeTest] = useState(false);
   const [statusFilter, setStatusFilter] = useState("全部状态");
   const [resourceFilter, setResourceFilter] = useState("全部资源");
+  const [ownerFilter, setOwnerFilter] = useState("all");
   const [query, setQuery] = useState("");
 
   useEffect(() => {
@@ -88,12 +89,12 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
     setRuns([]);
     setNext(null);
     setListLoading(true);
-  }, [offset, pageSize, statusFilter, resourceFilter, query, includeTest]);
+  }, [offset, pageSize, statusFilter, resourceFilter, ownerFilter, query, includeTest]);
   usePolling(
     async () => {
       const generation = listGeneration.current;
       try {
-        const page = await apiGetPage<Run[]>(`/evaluation-tasks?offset=${offset}&limit=${pageSize}&include_test=${debugEnabled && includeTest}&state=${encodeURIComponent(statusFilter === "全部状态" ? "" : statusFilter === "执行中" ? "active" : statusFilter)}&resource_kind=${encodeURIComponent(resourceFilter === "全部资源" ? "" : resourceFilter)}&query=${encodeURIComponent(query)}`);
+        const page = await apiGetPage<Run[]>(`/evaluation-tasks?offset=${offset}&limit=${pageSize}&include_test=${debugEnabled && includeTest}&mine=${ownerFilter === "mine"}&state=${encodeURIComponent(statusFilter === "全部状态" ? "" : statusFilter === "执行中" ? "active" : statusFilter)}&resource_kind=${encodeURIComponent(resourceFilter === "全部资源" ? "" : resourceFilter)}&query=${encodeURIComponent(query)}`);
         if (generation !== listGeneration.current) return;
         setRuns(page.data);
         setNext(page.next_offset);
@@ -108,7 +109,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
     },
     { intervalMs: 5000 },
   );
-  useEffect(() => { setOffset(0); }, [statusFilter, resourceFilter, query, includeTest]);
+  useEffect(() => { setOffset(0); }, [statusFilter, resourceFilter, ownerFilter, query, includeTest]);
 
   // Terminal runs can still be reclaiming their dataset containers.
   usePolling(
@@ -208,6 +209,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
               <label className="select-field"><span>资源</span><select aria-label="任务资源筛选" value={resourceFilter} onChange={(event) => setResourceFilter(event.target.value)}><option value="全部资源">全部资源</option><option value="docker_local">本机 Docker</option><option value="customer_ssh">客户 SSH 服务器</option><option value="aisbench_monitor">远程 AISBench</option></select></label>
               {debugEnabled && <label><input type="checkbox" checked={includeTest} onChange={event => setIncludeTest(event.target.checked)} /> 包含验证任务</label>}
               <label className="search"><input aria-label="搜索任务" placeholder="搜索任务 ID 或模型" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+              <label className="select-field"><span>创建人</span><select aria-label="任务创建人筛选" value={ownerFilter} onChange={(event) => setOwnerFilter(event.target.value)}><option value="all">所有人</option><option value="mine">只看我</option></select></label>
             </div>
 
             <TableWrap>
@@ -216,7 +218,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
                   <th>任务</th><th>模型</th><th>数据集</th>
                   <th className="run-sample-count" title="提交时选定的计划样本总数">样本数</th>
                   <th>资源</th><th className="run-state-column">状态</th><th className="run-report-column">报告</th>
-                  <th>创建时间</th><th>操作</th>
+                  <th>创建人</th><th>创建时间</th><th>更新时间</th><th>操作</th>
                 </tr></thead>
                 <tbody>{filteredRuns.map(row => <tr key={row.id}>
                   <td><a className="link strong" href={runLink(row.id)} title={row.id}>任务 {row.id.slice(0, 8)}</a></td>
@@ -228,7 +230,9 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
                   <td className="run-report-column">{row.report_id
                     ? <a className="run-report-action" aria-label={`查看任务 ${row.id.slice(0, 8)} 的报告`} href={`#report/${row.report_id}`}>查看报告</a>
                     : <span className="run-report-empty">未生成</span>}</td>
+                  <td>{row.created_by_name || "—"}</td>
                   <td>{time(row.created_at)}</td>
+                  <td>{time(row.updated_at)}</td>
                   <td><a className="link" href={runLink(row.id)}>查看</a>{" "}
                     {row.follow_up_enabled && row.state === "cancelled" && <button className="link" type="button" onClick={() => setFollowUp({ runId: row.id })}>续跑测评</button>}</td>
                 </tr>)}</tbody>

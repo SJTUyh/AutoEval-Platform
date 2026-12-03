@@ -36,7 +36,7 @@ async def replay_legacy_submission(request, key, request_hash):
     return {"data": {"run_id": str(run.id), "state": run.state}, "request_id": request.state.request_id}
 
 
-async def create_run(session, settings, body, execution_plan_id, key):
+async def create_run(session, settings, body, execution_plan_id, key, actor="local-operator"):
     from autoeval.planning.models import PlanningArtifact, PlanningJob
 
     if not getattr(settings, "enforce_task_budget", False):
@@ -113,7 +113,7 @@ async def create_run(session, settings, body, execution_plan_id, key):
         idempotency_key=key,
         request_hash=request_hash,
         run_mode="exploration",
-        created_by="local-operator",
+        created_by=actor,
     )
     session.add(run)
     await session.flush()
@@ -225,11 +225,11 @@ async def create_run(session, settings, body, execution_plan_id, key):
     return {"run_id": str(run.id), "state": "accepted"}
 
 
-async def submit_planned_run(sessions, settings, body, execution_plan_id, key):
+async def submit_planned_run(sessions, settings, body, execution_plan_id, key, actor="local-operator"):
     """Submit an orchestrated evaluation run inside one transaction."""
     async with sessions() as session, session.begin():
         await session.execute(
             text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
             {"key": "orchestration:" + key},
         )
-        return await create_run(session, settings, body, execution_plan_id, key)
+        return await create_run(session, settings, body, execution_plan_id, key, actor)

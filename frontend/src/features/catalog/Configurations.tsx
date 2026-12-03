@@ -11,11 +11,13 @@ import { baseParams } from "../evaluation/logic";
 import { DatasetTree } from "./datasetTree";
 import { ParameterCards } from "./parameterCards";
 
-export function Configurations({ profiles, setProfiles, go, notify }: {
+export function Configurations({ profiles, setProfiles, go, notify, owner, onOwnerChange }: {
   profiles: Profile[];
   setProfiles: (p: Profile[]) => void;
   go: (p: string) => void;
   notify: (s: string) => void;
+  owner: string;
+  onOwnerChange: (value: string) => void;
 }) {
   const [catalogNames, setCatalogNames] = useState<string[]>([]);
   const [catalogError, setCatalogError] = useState("");
@@ -47,16 +49,19 @@ export function Configurations({ profiles, setProfiles, go, notify }: {
     ? officialVersion
     : standardVersions[0] || "";
   const officialRows = profiles.filter((p) => p.official && p.versions.includes(currentOfficialVersion));
+  // “只看我”由后端在分页前过滤（见 useProfiles），这里只做名称搜索。
   const filtered = (kind === "历史标准配置" ? officialRows : profiles.filter((p) => !p.official))
     .filter((p) => [p.name, p.source, p.model, p.modelId].join(" ").toLowerCase().includes(query.toLowerCase()));
   const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page, pageCount);
-  useEffect(() => setPage(1), [kind, currentOfficialVersion, query]);
+  useEffect(() => setPage(1), [kind, currentOfficialVersion, query, owner]);
 
   const open = (p: Profile) => {
     setEditing({ ...p, items: [...p.items] });
     setActive(p.items[0] || "GPQA");
-    const selectedVersion = p.official ? currentOfficialVersion : versions[p.id] || p.versions[0];
+    const stored = versions[p.id];
+    const selectedVersion = p.official ? currentOfficialVersion
+      : stored && p.versions.includes(stored) ? stored : p.versions[0];
     setParams(structuredClone(p.data?.[selectedVersion]) || Object.fromEntries(p.items.map((d, i) => [d, baseParams(i)])));
     setVersionName("");
     setSaveTo("新建配置");
@@ -81,6 +86,11 @@ export function Configurations({ profiles, setProfiles, go, notify }: {
       </Note>
       <div className="config-toolbar">
         <input aria-label="搜索配置" placeholder="搜索配置名称或来源" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <label className="select-field"><span>创建人</span>
+          <select aria-label="配置创建人筛选" value={owner} onChange={(e) => onOwnerChange(e.target.value)}>
+            <option value="all">所有人</option><option value="mine">只看我</option>
+          </select>
+        </label>
         <button className="primary" onClick={() => open({
           id: "new", name: "新配置", source: "未保存", official: false, versions: [], items: ["GPQA"],
         })}>新建配置</button>
@@ -105,17 +115,27 @@ export function Configurations({ profiles, setProfiles, go, notify }: {
         <div className="table-wrap">
           <table>
             <thead><tr>{[
-              "配置名称", "模型标识", "配置来源", ...(kind === "自定义配置" ? ["配置版本"] : []), "数据集", "操作",
+              "配置名称", "模型标识", "配置来源", "创建人", "创建时间", "更新时间",
+              ...(kind === "自定义配置" ? ["配置版本"] : []), "数据集", "操作",
             ].map((h) => <th key={h}>{h}</th>)}</tr></thead>
             <tbody>
-              {filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize).map((p) => (
+              {filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize).map((p) => {
+                const storedVersion = versions[p.id];
+                const selectedVersion = p.official
+                  ? currentOfficialVersion
+                  : storedVersion && p.versions.includes(storedVersion) ? storedVersion : p.versions[0];
+                const meta = p.versionMeta?.[selectedVersion];
+                return (
                 <tr key={p.id}>
                   <td>{p.name}</td>
                   <td>{p.modelId || "未关联模型"}</td>
                   <td>{p.source}</td>
+                  <td>{meta?.createdBy || "—"}</td>
+                  <td>{meta?.createdAt ? new Date(meta.createdAt).toLocaleString("zh-CN") : "—"}</td>
+                  <td>{meta?.updatedAt ? new Date(meta.updatedAt).toLocaleString("zh-CN") : "—"}</td>
                   {kind === "自定义配置" && (
                     <td>
-                      <select aria-label={`${p.name}版本`} value={versions[p.id] || p.versions[0]} onChange={(e) => setVersions({ ...versions, [p.id]: e.target.value })}>
+                      <select aria-label={`${p.name}版本`} value={selectedVersion} onChange={(e) => setVersions({ ...versions, [p.id]: e.target.value })}>
                         {p.versions.map((v) => <option key={v}>{v}</option>)}
                       </select>
                     </td>
@@ -123,7 +143,8 @@ export function Configurations({ profiles, setProfiles, go, notify }: {
                   <td>{p.items.length} 个数据集</td>
                   <td><button className="link" onClick={() => open(p)}>{p.official ? "查看" : "维护配置"}</button></td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
           {!filtered.length && <div className="empty">暂无匹配的配置</div>}
@@ -201,7 +222,13 @@ export function Configurations({ profiles, setProfiles, go, notify }: {
                       const items = Object.fromEntries(editing.items.map((name) => [name, params[name]]));
                       setSaving(true);
                       try {
-                        const savedVersion = await apiPost<{ version: number }>("/test-configs", {
+                        const savedVersion = await apiPost<{
+                          version: number;
+                          created_by: string;
+                          created_by_name: string;
+                          created_at: string;
+                          updated_at: string;
+                        }>("/test-configs", {
                             config_key: key,
                             display_name: target?.name || versionName.trim(),
                             version_label: versionName.trim(),
@@ -216,6 +243,14 @@ export function Configurations({ profiles, setProfiles, go, notify }: {
                           source: "后端持久化",
                           persistedVersion: savedVersion.version,
                           versions: [versionName.trim(), ...(target?.versions || [])],
+                          versionMeta: {
+                            ...target?.versionMeta,
+                            [versionName.trim()]: {
+                              createdBy: savedVersion.created_by_name,
+                              createdAt: savedVersion.created_at,
+                              updatedAt: savedVersion.updated_at,
+                            },
+                          },
                           items: [...editing.items],
                           data: { ...target?.data, [versionName.trim()]: structuredClone(items) },
                         };
