@@ -296,7 +296,7 @@ export function App() {
           onSaved={() => poolReturn ? go(poolReturn) : openPool("config/ssh-pool", null)}
           onBack={poolReturn ? () => go(poolReturn) : undefined}
         />}
-        {page === "config" && <div className="management-toolbar">
+        {page === "config" && <div className="management-toolbar config-tools">
           <button onClick={() => openPool("config/ssh-pool", null)}>SSH 资源池</button>
           <ManagementDrawer title="管理样本清单"><DatasetManifests /></ManagementDrawer>
           <ManagementDrawer title="执行规则与绑定"><ExecutionBindings /></ManagementDrawer>

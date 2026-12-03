@@ -783,6 +783,65 @@
         }
       }
     },
+    "/api/autoeval/v1/standard-inputs/archive-preview": {
+      "post": {
+        "tags": [
+          "standard inputs"
+        ],
+        "summary": "Archive Preview",
+        "operationId": "archive_preview_api_autoeval_v1_standard_inputs_archive_preview_post",
+        "parameters": [
+          {
+            "name": "revision",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Revision"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/zip": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/autoeval/v1/standard-inputs/preview": {
       "post": {
         "tags": [

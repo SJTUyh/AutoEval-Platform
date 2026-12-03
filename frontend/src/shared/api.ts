@@ -55,6 +55,14 @@ export async function apiGetPage<T>(path: string, signal?: AbortSignal): Promise
   finally { if (pendingReads.get(path) === request) pendingReads.delete(path); }
 }
 
+export async function apiPostZip<T>(path: string, file: File): Promise<T> {
+  const response = await fetch(`/api/autoeval/v1${path}`, {
+    method: "POST", headers: { "Content-Type": "application/zip" }, body: file,
+  });
+  if (!response.ok) throw await readError(response);
+  return (await response.json()).data as T;
+}
+
 export async function apiPost<T>(path: string, payload?: unknown, key?: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api/autoeval/v1${path}`, {
     method: "POST",

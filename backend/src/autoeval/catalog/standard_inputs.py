@@ -4,17 +4,19 @@
 import asyncio
 import io
 import json
+import re
 import ssl
 import subprocess
 import uuid
 import zipfile
+import zlib
 from pathlib import PurePosixPath
 from time import monotonic
 from typing import Annotated
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import ForeignKey, Index, String, UniqueConstraint, func, or_, select, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -135,10 +137,13 @@ class Bundle(Strict):
                 or len(parts[0]) > 256
             ):
                 raise ValueError("Expected model/benchmark/config.json")
-            value = safe_json(raw)
-            if not isinstance(value, dict):
-                raise ValueError("JSON object required")  # noqa: TRY004 -- Pydantic validation
-            reject_secrets(value)
+            try:
+                value = safe_json(raw)
+                if not isinstance(value, dict):
+                    raise ValueError("JSON object required")  # noqa: TRY004
+                reject_secrets(value)
+            except ValueError as exc:
+                raise ValueError(f"{path}: {exc}") from exc
         return self
 
 
@@ -304,24 +309,47 @@ async def archive_bundle(client, ref):
             if archive.tell() + len(chunk) > 8_000_000:
                 raise ValueError("Repository archive exceeds limit")
             archive.write(chunk)
+    expected = ref if re.fullmatch(r"[0-9a-f]{40}", ref) else None
+    return parse_archive(archive, expected, require_comment=True)
+
+
+def parse_archive(archive, revision=None, *, require_comment=False):
     files = {}
     total = 0
+    root = None
     try:
         with zipfile.ZipFile(archive) as source:
-            revision = source.comment.decode("ascii")
-            if len(ref) == 40 and all(c in "0123456789abcdef" for c in ref) and revision != ref:
-                raise ValueError("Unexpected archive revision")
+            comment = source.comment.decode("ascii", errors="replace")
+            if re.fullmatch(r"[0-9a-f]{40}", comment):
+                if revision and revision != comment:
+                    raise ValueError("填写的提交号与 ZIP 记录不一致")
+                revision = comment
+            elif require_comment or not revision:
+                raise ValueError("请填写标准仓的 40 位 Git 提交号")
             for entry in source.infolist():
                 parts = entry.filename.split("/")
-                if len(parts) != 4 or parts[2] not in BENCHMARKS or parts[3] not in FILES:
+                if len(parts) not in (3, 4) or parts[-2] not in BENCHMARKS or parts[-1] not in FILES:
                     continue
-                path = "/".join(parts[1:])
+                if any(not part or part.startswith(".") or "\\" in part for part in parts):
+                    continue
+                prefix = tuple(parts[:-3])
+                if root is not None and root != prefix:
+                    raise ValueError("请选择单个标准仓根目录打包")
+                root = prefix
+                path = "/".join(parts[-3:])
+                if path in files:
+                    raise ValueError(f"ZIP 包含重复路径：{path}")
                 total += entry.file_size
-                if total > 2_000_000 or len(files) >= 300 or path in files:
-                    raise ValueError("Invalid repository input size or duplicate path")
-                files[path] = source.read(entry).decode("utf-8")
-    except zipfile.BadZipFile as exc:
-        raise ValueError("Invalid repository archive") from exc
+                if total > 2_000_000 or len(files) >= 300:
+                    raise ValueError(f"标准文件超过 300 个或总计超过 2 MB：{path}")
+                try:
+                    files[path] = source.read(entry).decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    raise ValueError(f"文件需要 UTF-8 编码：{path}") from exc
+    except (zipfile.BadZipFile, RuntimeError, OSError, zlib.error, EOFError) as exc:
+        raise ValueError("无法读取 ZIP，请选择有效且未加密的标准仓 ZIP") from exc
+    if not files:
+        raise ValueError("未找到标准输入，请检查模型/基准/文件.json 目录结构")
     return Bundle(revision=revision, files=files)
 
 
@@ -435,6 +463,24 @@ async def preview_data(bundle, request):
         "execution_enabled": False,
         "approval_status": "not_required",
     }
+
+
+@router.post("/archive-preview", openapi_extra={"requestBody": {
+    "required": True, "content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}}
+}})
+async def archive_preview(request: Request, revision: str | None = Query(None, pattern=r"^[0-9a-f]{40}$")):
+    archive = io.BytesIO()
+    async for chunk in request.stream():
+        if archive.tell() + len(chunk) > 8_000_000:
+            raise HTTPException(413, "ZIP 不能超过 8 MB")
+        archive.write(chunk)
+    try:
+        bundle = parse_archive(archive, revision)
+    except ValidationError as exc:
+        raise HTTPException(422, exc.errors(include_input=False)[0]["msg"]) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return envelope(await preview_data(bundle, request), request)
 
 
 @router.post("/preview")
