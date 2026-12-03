@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import uuid
+from contextlib import closing, nullcontext
 from typing import Literal
 
 import boto3
@@ -57,10 +58,9 @@ def storage(settings):
     )
 
 
-def read_manifest(settings, row):
-    client = storage(settings)
-    try:
-        response = client.get_object(Bucket=settings.s3_bucket, Key=row.object_key)
+def read_manifest(settings, row, *, client=None):
+    with closing(storage(settings)) if client is None else nullcontext(client) as s3:
+        response = s3.get_object(Bucket=settings.s3_bucket, Key=row.object_key)
         try:
             raw = response["Body"].read(16 * 1024 * 1024 + 1)
         finally:
@@ -68,8 +68,6 @@ def read_manifest(settings, row):
         if len(raw) > 16 * 1024 * 1024 or hashlib.sha256(raw).hexdigest() != row.sha256:
             raise ValueError("Manifest integrity mismatch")
         return json.loads(raw)
-    finally:
-        client.close()
 
 
 def write_manifest(settings, key, raw):

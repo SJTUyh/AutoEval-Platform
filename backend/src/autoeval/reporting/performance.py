@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import tempfile
+from contextlib import closing, nullcontext
 from pathlib import PurePosixPath
 
 from autoeval.catalog.datasets import storage
@@ -109,18 +110,17 @@ async def archive_performance(settings, adapter, job, child, run_id, collected, 
     return ("failed" if state == "succeeded" and not ok else state), summary
 
 
-def check_files(settings, files, verify_summary_bytes=False):
-    client = storage(settings)
-    try:
+def check_files(settings, files, verify_summary_bytes=False, *, client=None):
+    with closing(storage(settings)) if client is None else nullcontext(client) as s3:
         for file in files:
-            header = client.head_object(Bucket=settings.s3_bucket, Key=file["object_key"])
+            header = s3.head_object(Bucket=settings.s3_bucket, Key=file["object_key"])
             if (
                 header["ContentLength"] != file["size"]
                 or header["Metadata"].get("sha256") != file["sha256"]
             ):
                 return False
             if verify_summary_bytes and "agentx_raw" not in PurePosixPath(file["path"]).parts:
-                source = client.get_object(Bucket=settings.s3_bucket, Key=file["object_key"])[
+                source = s3.get_object(Bucket=settings.s3_bucket, Key=file["object_key"])[
                     "Body"
                 ]
                 try:
@@ -132,8 +132,6 @@ def check_files(settings, files, verify_summary_bytes=False):
                 finally:
                     source.close()
         return True
-    finally:
-        client.close()
 
 
 def verified_csv(settings, report, path):

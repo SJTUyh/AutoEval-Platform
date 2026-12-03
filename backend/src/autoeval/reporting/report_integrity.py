@@ -1,6 +1,7 @@
 """Report-object health is independent of immutable historical execution validity."""
 
 import asyncio
+from functools import partial
 from types import SimpleNamespace
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -13,7 +14,7 @@ async def report_evidence_status(settings, report, run, snapshot):
     return status
 
 
-async def verify_follow_up_cases(settings, dataset, task, combined):
+def verify_follow_up_cases(read, dataset, task, combined):
     index = dataset["case_index"]
     if [entry["sample_id"] for entry in index] != [
         sample["sample_id"] for sample in task["samples"]
@@ -26,7 +27,7 @@ async def verify_follow_up_cases(settings, dataset, task, combined):
             if reference["id"] in seen:
                 return False
             seen.add(reference["id"])
-            record = await asyncio.to_thread(read_manifest, settings, SimpleNamespace(**reference))
+            record = read(SimpleNamespace(**reference))
             if (
                 record.get("schema_version") != "unified-case.v1"
                 or record.get("dataset_key") != task["dataset"]
@@ -45,8 +46,19 @@ async def verify_follow_up_cases(settings, dataset, task, combined):
 
 
 async def verified_report_body(settings, report, run, snapshot, *, verify_performance_bytes=False):
+    return await asyncio.to_thread(
+        verify_report_body_sync, settings, report, run, snapshot,
+        verify_performance_bytes=verify_performance_bytes,
+    )
+
+
+def verify_report_body_sync(
+    settings, report, run, snapshot, *, verify_performance_bytes=False, client=None
+):
+    options = {"client": client} if client is not None else {}
+    read = partial(read_manifest, settings, **options)
     try:
-        body = await asyncio.to_thread(read_manifest, settings, report)
+        body = read(report)
         if (
             not isinstance(body, dict)
             or body.get("schema_version")
@@ -74,7 +86,7 @@ async def verified_report_body(settings, report, run, snapshot, *, verify_perfor
             files = body["summary"]["performance"]["files"]
             if not files:
                 return "missing", body
-            if not await asyncio.to_thread(check_files, settings, files, verify_performance_bytes):
+            if not check_files(settings, files, verify_performance_bytes, **options):
                 return "invalid", None
         if body.get("schema_version") == "task-report.v2":
             from autoeval.catalog.datasets import canonical_manifest
@@ -103,9 +115,7 @@ async def verified_report_body(settings, report, run, snapshot, *, verify_perfor
                     return "invalid", None
                 archive = d.get("archive")
                 if archive:
-                    raw = await asyncio.to_thread(
-                        read_manifest, settings, SimpleNamespace(**archive)
-                    )
+                    raw = read(SimpleNamespace(**archive))
                     follow_up = archive.get("kind") == "follow_up"
                     if (
                         scored_summary(
@@ -121,7 +131,7 @@ async def verified_report_body(settings, report, run, snapshot, *, verify_perfor
                         != d["summary"]
                     ):
                         return "invalid", None
-                    if follow_up and not await verify_follow_up_cases(settings, d, task, raw):
+                    if follow_up and not verify_follow_up_cases(read, d, task, raw):
                         return "invalid", None
                 elif d["validity"] == "complete":
                     return "invalid", None
