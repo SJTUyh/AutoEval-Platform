@@ -40,13 +40,16 @@ async def resolve_aiclusterhub_principal(request: Request) -> Principal | None:
     token = (request.headers.get(TOKEN_HEADER) or "").strip()
     if not token:
         return None
-    if not secrets.compare_digest(token, settings.aiclusterhub_token.get_secret_value()):
+    expected = settings.aiclusterhub_token.get_secret_value().strip()
+    # 使用 bytes 比较：即使请求头包含非 ASCII 字符也不会抛 TypeError。
+    if not secrets.compare_digest(token.encode("utf-8"), expected.encode("utf-8")):
         raise _invalid_identity()
     user_id = (request.headers.get(USER_ID_HEADER) or "").strip()
     if not user_id or len(user_id) > MAX_PROVIDER_UID_LENGTH:
         raise _invalid_identity()
-    # 姓名仅用于展示；缺失时用稳定的 user_id 兜底，避免出现空登录名。
-    name = (request.headers.get(USER_NAME_HEADER) or "").strip() or f"hub-{user_id}"
+    # 姓名仅用于展示；区分“未提供姓名”与真实姓名，避免用回退值覆盖已同步的姓名。
+    raw_name = (request.headers.get(USER_NAME_HEADER) or "").strip()
+    name = raw_name or f"hub-{user_id}"
     login = name[:MAX_LOGIN_LENGTH]
     display_name = name[:MAX_DISPLAY_NAME_LENGTH]
 
@@ -83,6 +86,11 @@ async def resolve_aiclusterhub_principal(request: Request) -> Principal | None:
                             )
                         )
                     ).scalar_one_or_none()
+                await session.commit()
+            elif raw_name and (user.login != login or user.display_name != display_name):
+                # 已存在账号：仅刷新变化的非空姓名，保留稳定 ID、角色与停用状态。
+                user.login = login
+                user.display_name = display_name
                 await session.commit()
             if user is None or user.suspended_at is not None:
                 raise _invalid_identity()

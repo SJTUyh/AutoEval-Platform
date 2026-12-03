@@ -94,8 +94,15 @@ uv run alembic current
 从早期预览版升级（`alembic_version` 中记录为 `0050_aiclusterhub_provider`）时：
 
 ```bash
-# 该 revision 已并入 0051，先回到 0049 再升级
-psql "$AE_DATABASE_URL" -c "UPDATE alembic_version SET version_num='0049_host_output_path';"
+# psql 只接受 postgresql:// 连接串，不能直接使用 AE_DATABASE_URL 的
+# postgresql+asyncpg://（SQLAlchemy 专用）。
+PSQL_URL="postgresql://<user>:<password>@<host>:5432/<database>"
+
+# 1) 确认当前版本确实是预览版 revision
+psql "$PSQL_URL" -c "SELECT version_num FROM alembic_version;"
+
+# 2) 仅当输出为 0050_aiclusterhub_provider 时，回到 0049 再升级
+psql "$PSQL_URL" -c "UPDATE alembic_version SET version_num='0049_host_output_path';"
 uv run alembic upgrade head
 ```
 

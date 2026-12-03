@@ -40,6 +40,8 @@ async def ensure_superadmin_bootstrap(sessions, settings) -> None:
             ),
             PlatformUser.role == "superadmin",
             PlatformUser.suspended_at.is_(None),
+            # 透传账号无法从原生入口登录后台，不能算作可用的超管。
+            PlatformUser.provider != "aiclusterhub",
         )
         if await session.scalar(select(active.exists())):
             return
