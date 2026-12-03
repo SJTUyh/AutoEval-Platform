@@ -6,7 +6,7 @@
 
 - AutoEval 由 AiClusterHub 统一入口访问（`/autoeval`）。
 - 平台用户身份由 AiClusterHub 对接层通过请求头透传。
-- 管理员仍从 AutoEval 原生入口登录，使用用户管理、平台配置、数据工作台等后台功能。
+- 管理员仍从 AutoEval 原生入口登录，使用用户管理、平台配置等后台功能。
 - 不需要在 AiClusterHub 内做任务归属或按用户筛选；归属由 AutoEval 自行实现（本模式只负责“身份识别”）。
 
 ## 2. 三种模式对比
@@ -89,7 +89,7 @@ uv run alembic upgrade head
 uv run alembic current
 ```
 
-预期最后一个迁移为 `0051_aiclusterhub_provider (head)`。
+预期最后一个迁移为 `0053_merge_hub_preflight (head)`。
 
 从早期预览版升级（`alembic_version` 中记录为 `0050_aiclusterhub_provider`）时：
 
@@ -102,7 +102,7 @@ PSQL_URL="postgresql://<user>:<password>@<host>:5432/<database>"
 psql "$PSQL_URL" -c "SELECT version_num FROM alembic_version;"
 
 # 2) 仅当输出为 0050_aiclusterhub_provider 时，回到 0049 再升级
-psql "$PSQL_URL" -c "UPDATE alembic_version SET version_num='0049_host_output_path';"
+psql "$PSQL_URL" -c "UPDATE alembic_version SET version_num='0049_host_output_path' WHERE version_num='0050_aiclusterhub_provider';"
 uv run alembic upgrade head
 ```
 
@@ -171,7 +171,7 @@ server {
 | --- | --- |
 | `X-AE-Auth-Token` | 与 `AE_AICLUSTERHUB_TOKEN` 相同 |
 | `X-AE-User-Id` | 平台用户 ID（稳定标识，写入 `provider_uid`） |
-| `X-AE-User-Name` | 平台用户名（写入 `login` / `display_name`） |
+| `X-AE-User-Name` | 平台用户名按 UTF-8 字节传输（写入 `login` / `display_name`） |
 | `X-AE-User-Roles` | 仅用于日志排查，不参与授权 |
 
 AutoEval 的行为：
@@ -223,7 +223,7 @@ curl -s -b /tmp/ae-cookie.txt -o /dev/null -w '%{http_code}\n' $BASE/admin/users
 - `health/ready` 200。
 - 无身份 401；有效身份 200 且 `provider=aiclusterhub`、`role=regular`。
 - 管理员登录 200，`/admin/users`、`/admin/config` 200。
-- 浏览器打开原生入口：登录后右上角显示管理员芯片，数据工作台正常渲染。
+- 浏览器打开原生入口：登录后右上角显示管理员芯片，用户管理页可打开并显示用户列表。
 
 ## 8. 兼容性与回滚
 
@@ -254,7 +254,7 @@ uv run alembic downgrade 0050_report_execution_round
 | 所有业务接口 401 | 对接层未注入 `X-AE-Auth-Token`，或两边 token 不一致 |
 | 401 且日志显示 token 不匹配 | 检查 AutoEval 与对接层的环境变量是否同一值 |
 | 502 / 上游不可达 | 检查对接层的 `AE_REMOTE_BASE_URL` 是否指向 AutoEval API |
-| 数据工作台空白 | 管理员入口使用了 HTTP+IP，改用 HTTPS 或 `127.0.0.1` |
+| 开发或测试环境中数据工作台空白 | 管理员入口使用了 HTTP+IP，改用 HTTPS 或 `127.0.0.1` |
 | 管理员登录返回 409 | 当前仍是 `local` 模式，改为 `aiclusterhub` 或 `oauth` |
 | 迁移报多个 head | 部署目录/镜像残留旧迁移文件，清理后重建镜像 |
 

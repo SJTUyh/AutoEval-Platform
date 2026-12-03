@@ -3,9 +3,9 @@
 import logging
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, func, or_, select, tuple_
+from sqlalchemy import delete, func, select, tuple_
 
-from autoeval.identity.models import OAuthState, PasswordCredential, PlatformUser, UserSession
+from autoeval.identity.models import OAuthState, PlatformUser, UserSession, active_superadmins
 from autoeval.identity.providers import available_providers
 from autoeval.identity.routes import router
 
@@ -30,19 +30,7 @@ async def ensure_superadmin_bootstrap(sessions, settings) -> None:
             candidates.add((provider, uid))
 
     async with sessions() as session:
-        active = select(PlatformUser.id).where(
-            or_(
-                PlatformUser.provider.in_(providers),
-                (PlatformUser.provider == "password")
-                & select(PasswordCredential.user_id)
-                .where(PasswordCredential.user_id == PlatformUser.id)
-                .exists(),
-            ),
-            PlatformUser.role == "superadmin",
-            PlatformUser.suspended_at.is_(None),
-            # 透传账号无法从原生入口登录后台，不能算作可用的超管。
-            PlatformUser.provider != "aiclusterhub",
-        )
+        active = active_superadmins(providers)
         if await session.scalar(select(active.exists())):
             return
         if candidates:

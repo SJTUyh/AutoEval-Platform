@@ -18,8 +18,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
 from autoeval.identity.guards import Principal, require_admin
-from autoeval.identity.models import PasswordCredential, PlatformUser, UserSession
+from autoeval.identity.models import (
+    PasswordCredential,
+    PlatformUser,
+    UserSession,
+    active_superadmins,
+)
 from autoeval.identity.passwords import hash_password
+from autoeval.identity.providers import available_providers
 from autoeval.identity.schemas import AdminConfigView, AdminUserView, CreatePasswordUser
 from autoeval.infrastructure.audit import record_audit
 from autoeval.infrastructure.config import Settings
@@ -197,12 +203,7 @@ async def update_user(
             # AiClusterHub 透传账号无法从原生入口登录后台，不计入有效超管。
             locked_superadmins = list(
                 await session.scalars(
-                    select(PlatformUser)
-                    .where(
-                        PlatformUser.role == "superadmin",
-                        PlatformUser.suspended_at.is_(None),
-                        PlatformUser.provider != "aiclusterhub",
-                    )
+                    active_superadmins(available_providers(request.app.state.settings))
                     .order_by(PlatformUser.id)
                     .with_for_update()
                 )

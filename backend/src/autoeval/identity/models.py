@@ -3,7 +3,16 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, UniqueConstraint, func
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    String,
+    UniqueConstraint,
+    func,
+    or_,
+    select,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from autoeval.infrastructure.models import Base, Record
@@ -57,3 +66,18 @@ class UserSession(Record, Base):
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("platform_user.id", ondelete="RESTRICT"))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+def active_superadmins(oauth_providers):
+    """可通过当前登录入口使用的未停用超管，供启动检查和角色管理共用。"""
+    return select(PlatformUser).where(
+        PlatformUser.role == "superadmin",
+        PlatformUser.suspended_at.is_(None),
+        or_(
+            PlatformUser.provider.in_(oauth_providers),
+            (PlatformUser.provider == "password")
+            & select(PasswordCredential.user_id)
+            .where(PasswordCredential.user_id == PlatformUser.id)
+            .exists(),
+        ),
+    )

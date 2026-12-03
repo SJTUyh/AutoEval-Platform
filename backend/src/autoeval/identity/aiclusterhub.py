@@ -9,7 +9,7 @@ import logging
 import secrets
 
 from fastapi import HTTPException, Request
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -48,7 +48,13 @@ async def resolve_aiclusterhub_principal(request: Request) -> Principal | None:
     if not user_id or len(user_id) > MAX_PROVIDER_UID_LENGTH:
         raise _invalid_identity()
     # 姓名仅用于展示；区分“未提供姓名”与真实姓名，避免用回退值覆盖已同步的姓名。
-    raw_name = (request.headers.get(USER_NAME_HEADER) or "").strip()
+    try:
+        # ASGI preserves the wire bytes; Starlette exposes headers decoded as Latin-1.
+        raw_name = (
+            request.headers.get(USER_NAME_HEADER, "").encode("latin-1").decode("utf-8").strip()
+        )
+    except UnicodeDecodeError:
+        raise _invalid_identity() from None
     name = raw_name or f"hub-{user_id}"
     login = name[:MAX_LOGIN_LENGTH]
     display_name = name[:MAX_DISPLAY_NAME_LENGTH]
@@ -86,14 +92,20 @@ async def resolve_aiclusterhub_principal(request: Request) -> Principal | None:
                             )
                         )
                     ).scalar_one_or_none()
-                await session.commit()
-            elif raw_name and (user.login != login or user.display_name != display_name):
-                # 已存在账号：仅刷新变化的非空姓名，保留稳定 ID、角色与停用状态。
-                user.login = login
-                user.display_name = display_name
-                await session.commit()
             if user is None or user.suspended_at is not None:
                 raise _invalid_identity()
+            if raw_name and (user.login != login or user.display_name != display_name):
+                # 停用与改名并发时，写入前由数据库再次检查停用状态。
+                user = await session.scalar(
+                    update(PlatformUser)
+                    .where(PlatformUser.id == user.id, PlatformUser.suspended_at.is_(None))
+                    .values(login=login, display_name=display_name)
+                    .returning(PlatformUser)
+                    .execution_options(populate_existing=True)
+                )
+                if user is None:
+                    raise _invalid_identity()
+            await session.commit()
     except SQLAlchemyError:
         logger.exception("aiclusterhub identity resolve failed provider=%s", PROVIDER)
         raise HTTPException(503, "Identity store unavailable") from None

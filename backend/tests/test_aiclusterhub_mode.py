@@ -51,7 +51,7 @@ def _uid(prefix: str = "hub") -> str:
 
 
 def _hub_headers(user_id: str, name: str = "Hub User", token: str = TOKEN) -> dict:
-    return {TOKEN_HEADER: token, USER_ID_HEADER: user_id, USER_NAME_HEADER: name}
+    return {TOKEN_HEADER: token, USER_ID_HEADER: user_id, USER_NAME_HEADER: name.encode("utf-8")}
 
 
 async def _fetch_hub_user(sessions, user_id: str):
@@ -141,13 +141,13 @@ async def test_t_id_01_hub_identity_creates_regular_user_live(isolated_database_
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:
             response = await client.get(
-                "/api/autoeval/v1/auth/me", headers=_hub_headers(user_id, "Alice Hub")
+                "/api/autoeval/v1/auth/me", headers=_hub_headers(user_id, "张敏")
             )
         assert response.status_code == 200
         data = response.json()["data"]
         assert data["provider"] == PROVIDER
         assert data["role"] == "regular"
-        assert data["login"] == "Alice Hub"
+        assert data["login"] == "张敏"
         stored = await _fetch_hub_user(app.state.sessions, user_id)
         assert stored is not None
         assert str(stored.id) == data["id"]
@@ -233,8 +233,12 @@ async def test_t_id_06_suspended_hub_user_is_401_live(isolated_database_url):
                 row = await session.get(PlatformUser, stored.id)
                 row.suspended_at = datetime.now(UTC)
                 await session.commit()
-            blocked = await client.get("/api/autoeval/v1/auth/me", headers=_hub_headers(user_id))
+            blocked = await client.get(
+                "/api/autoeval/v1/auth/me", headers=_hub_headers(user_id, "新姓名")
+            )
         assert blocked.status_code == 401
+        refreshed = await _fetch_hub_user(app.state.sessions, user_id)
+        assert (refreshed.login, refreshed.display_name) == (stored.login, stored.display_name)
     finally:
         await _cleanup_hub_user(app.state.sessions, user_id)
         await app.state.engine.dispose()
@@ -479,14 +483,14 @@ async def test_t_id_10_name_refresh_on_later_request_live(isolated_database_url)
             assert first.status_code == 200
             assert first.json()["data"]["login"] == f"hub-{user_id}"
             second = await client.get(
-                "/api/autoeval/v1/auth/me", headers=_hub_headers(user_id, name="alice")
+                "/api/autoeval/v1/auth/me", headers=_hub_headers(user_id, name="李明")
             )
             assert second.status_code == 200
-            assert second.json()["data"]["login"] == "alice"
-            assert second.json()["data"]["display_name"] == "alice"
+            assert second.json()["data"]["login"] == "李明"
+            assert second.json()["data"]["display_name"] == "李明"
         stored = await _fetch_hub_user(app.state.sessions, user_id)
-        assert stored.login == "alice"
-        assert stored.display_name == "alice"
+        assert stored.login == "李明"
+        assert stored.display_name == "李明"
     finally:
         await _cleanup_hub_user(app.state.sessions, user_id)
         await app.state.engine.dispose()
@@ -496,7 +500,7 @@ async def test_t_adm_05_cannot_promote_hub_account_live(isolated_database_url):
     app = _make_app(_hub_settings(isolated_database_url))
     username = f"admin-{uuid_lib.uuid4().hex[:8]}"
     admin_user, session_id = await _make_password_admin(
-        app.state.sessions, username, "admin-pass-123"
+        app.state.sessions, username, "admin-pass-123", role="superadmin"
     )
     user_id = _uid("promote")
     try:
@@ -543,23 +547,42 @@ async def test_t_adm_06_last_superadmin_ignores_hub_account_live(isolated_databa
         async with app.state.sessions() as session:
             row = await session.get(PlatformUser, stored.id)
             row.role = "superadmin"
+            github = PlatformUser(
+                provider="github",
+                provider_uid=user_id,
+                login=user_id,
+                display_name=user_id,
+                role="superadmin",
+            )
+            session.add(github)
             await session.commit()
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
             base_url="http://test",
             cookies={"ae_session": str(session_id)},
         ) as admin_client:
+            suspend_self = await admin_client.patch(
+                f"/api/autoeval/v1/admin/users/{admin_user.id}", json={"suspended": True}
+            )
             downgrade_self = await admin_client.patch(
                 f"/api/autoeval/v1/admin/users/{admin_user.id}", json={"role": "regular"}
             )
             demote_ghost = await admin_client.patch(
                 f"/api/autoeval/v1/admin/users/{stored.id}", json={"role": "regular"}
             )
+        assert suspend_self.status_code == 409
         assert downgrade_self.status_code == 409
         assert demote_ghost.status_code == 200
         refreshed = await _fetch_hub_user(app.state.sessions, user_id)
         assert refreshed.role == "regular"
     finally:
+        async with app.state.sessions() as session:
+            await session.execute(
+                delete(PlatformUser).where(
+                    PlatformUser.provider == "github", PlatformUser.provider_uid == user_id
+                )
+            )
+            await session.commit()
         await _cleanup_hub_user(app.state.sessions, user_id)
         await _cleanup_user(app.state.sessions, admin_user.id)
         await app.state.engine.dispose()

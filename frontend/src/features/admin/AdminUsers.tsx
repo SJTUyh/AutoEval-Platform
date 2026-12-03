@@ -172,6 +172,7 @@ export function AdminUsers({
               {rows.map((user) => {
                 const suspended = user.suspended_at !== null;
                 const demoting = user.role !== "regular";
+                const hubAccount = user.provider === "aiclusterhub";
                 const isSelf = user.id === viewer.id;
                 // 角色变更：超管任意；管理员唯一例外是把自己降级为普通用户
                 const canChangeRole =
@@ -197,7 +198,7 @@ export function AdminUsers({
                     <td>
                       <select
                         value={user.role}
-                        disabled={suspended || busyId === user.id || !canChangeRole}
+                        disabled={suspended || busyId === user.id || !canChangeRole || (hubAccount && !demoting)}
                         title={
                           canManageRoles
                             ? undefined
@@ -218,8 +219,8 @@ export function AdminUsers({
                         }}
                         aria-label={`${user.display_name} 的角色`}
                       >
-                        <option value="superadmin" disabled={!canManageRoles}>超级管理员</option>
-                        <option value="admin" disabled={!canManageRoles}>管理员</option>
+                        <option value="superadmin" disabled={!canManageRoles || hubAccount}>超级管理员</option>
+                        <option value="admin" disabled={!canManageRoles || hubAccount}>管理员</option>
                         <option value="regular">普通用户</option>
                       </select>
                     </td>
