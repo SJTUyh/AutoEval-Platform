@@ -1,3 +1,4 @@
+import { formatAccuracy } from "../../shared/format";
 import { validityLabels } from "../../shared/status";
 import { ListPagination } from "../../shared/ui/ListPagination";
 import { useEffect, useRef, useState } from "react";
@@ -61,7 +62,7 @@ function CatalogRow({ row, busy, open, review }: {
         <span>成功 <span className="report-metric">{summary.successful_samples}/{summary.expected_samples}</span></span>
         <small>执行 {summary.executed_attempts} 次 · 失败 {summary.failed_samples} · 缺测 {summary.missing_samples}</small>
       </>}</td>
-      <td className="report-accuracy">{accuracy == null ? "—" : <span className="report-metric">{accuracy}%</span>}
+      <td className="report-accuracy">{accuracy == null ? "—" : <span className="report-metric">{formatAccuracy(accuracy)}</span>}
         {accuracy != null && nativeSummary && <small>AISBench 原生总分</small>}
         {accuracy != null && !performance && !nativeSummary && scoredSubset && <small>仅成功样本</small>}
       </td>

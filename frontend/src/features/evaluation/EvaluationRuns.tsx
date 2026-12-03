@@ -1,5 +1,5 @@
 import { TableWrap } from "../../shared/ui/TableWrap";
-import { formatScore, formatDuration } from "../../shared/format";
+import { formatAccuracy, formatDuration } from "../../shared/format";
 import { ExecutorFiles } from "./ExecutorFiles";
 import { MonitorSnapshots, RunProgress } from "./RunMonitor";
 import { SearchableSelect } from "../../shared/ui/SearchableSelect";
@@ -299,7 +299,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
                   ["执行成功", detail.report?.summary.successful_samples],
                   ["执行失败", detail.report?.summary.failed_samples],
                   ["缺测样本", detail.report?.summary.missing_samples],
-                  ["判分准确率", reportAccuracy == null ? "—" : `${formatScore(reportAccuracy)}%`],
+                  ["判分准确率", formatAccuracy(reportAccuracy)],
                   ["报告有效性", detail.report ? validityLabels[detail.report.validity] ?? "状态待确认" : "未生成"],
                 ] as const).map(([label, value]) => <div className="case-stat" key={label}>
                   <dt>{label}</dt>
@@ -340,7 +340,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
                       {datasetSampleProgress(d)?.stale && <span className="dataset-diagnostic">样本观测已过期</span>}
                     </td>
                     <td>{String(d.summary?.observed_cases ?? "—")} / {String(d.summary?.expected_cases ?? d.selected_cases ?? "—")}</td>
-                    <td>{typeof accuracy === "number" ? `${formatScore(accuracy)}%` : "—"}</td>
+                    <td>{formatAccuracy(accuracy)}</td>
                     <td>{formatDuration(d.actual_duration_sec)}</td>
                     <td><button className="link" onClick={() => showCases(d.dataset)}>查看样本</button></td>
                   </tr>;

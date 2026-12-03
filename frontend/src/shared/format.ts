@@ -3,6 +3,10 @@ export function formatScore(value: number): string {
   return Number.isFinite(value) ? value.toFixed(2) : "—";
 }
 
+export function formatAccuracy(value: number | null | undefined): string {
+  return typeof value === "number" && Number.isFinite(value) ? `${formatScore(value)}%` : "—";
+}
+
 export function formatDuration(seconds: number | null | undefined, withMilliseconds = false): string {
   if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return "—";
   const milliseconds = withMilliseconds ? Math.round(seconds * 1000) : Math.round(seconds) * 1000;

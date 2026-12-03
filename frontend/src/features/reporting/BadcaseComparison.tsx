@@ -1,3 +1,4 @@
+import { formatScore } from "../../shared/format";
 import { ReportHint } from "./ReportHint";
 import { ArrowUpRight, Download } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -110,7 +111,7 @@ const REVIEW_LABELS: Record<string, string> = {
 
 const keyOf = (dataset: Dataset, row: CaseRow) => `${dataset.dataset_key}|${row.sample_id}`;
 const scoreText = (value: number | null | undefined) =>
-  typeof value === "number" && Number.isFinite(value) ? String(value) : "—";
+  typeof value === "number" && Number.isFinite(value) ? formatScore(value) : "—";
 const numberText = (value: number | null | undefined, digits = 4) =>
   typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : "—";
 const time = (value: string) =>
@@ -560,9 +561,9 @@ export function BadcaseComparison({
                       )}
                       {row.current.error_code && <small>{row.current.error_code}</small>}
                     </td>
-                    <td>{numberText(row.history.mean)}</td>
+                    <td>{scoreText(row.history.mean)}</td>
                     <td>{row.history.n}</td>
-                    <td>{row.delta === null ? "—" : `${row.delta > 0 ? "+" : ""}${row.delta}`}</td>
+                    <td>{row.delta === null ? "—" : `${row.delta > 0 ? "+" : ""}${formatScore(row.delta)}`}</td>
                     <td>
                       <span className={`badge ${tone.tone}`}>{tone.label}</span>
                       <small>{row.verdict.suspicion.toFixed(4)}</small>
@@ -615,7 +616,7 @@ export function BadcaseComparison({
                                 .map((item) => (
                                   <div key={item.report_id}>
                                     <p className="muted">
-                                      得分 {item.score} · 报告 {item.report_id.slice(0, 8)} ·{" "}
+                                      得分 {scoreText(item.score)} · 报告 {item.report_id.slice(0, 8)} ·{" "}
                                       {time(item.created_at)}
                                     </p>
                                     <pre>{item.response || "推理内容未归档"}</pre>
