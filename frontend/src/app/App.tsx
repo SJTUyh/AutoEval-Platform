@@ -270,7 +270,8 @@ export function App() {
             <Badge>单工作空间</Badge>
           </div>
           <div className="workspace-actions">
-            {user && <UserArea user={user} onLoggedOut={refresh} notify={setToast} />}
+            {/* AiClusterHub 透传身份不展示用户信息芯片，管理员密码登录仍正常展示 */}
+            {user && user.provider !== "aiclusterhub" && <UserArea user={user} onLoggedOut={refresh} notify={setToast} />}
             <AppearanceSettings />
           </div>
         </div>
