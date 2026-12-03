@@ -94,13 +94,44 @@ class Settings(BaseSettings):
             if not parsed.hostname or parsed.hostname in loopback_hosts:
                 raise ValueError(f"Production requires a public {label}")
 
+    def _ensure_oauth_same_hostname(self) -> None:
+        if (
+            urllib.parse.urlsplit(self.frontend_origin).hostname
+            != urllib.parse.urlsplit(self.oauth_redirect_base).hostname
+        ):
+            raise ValueError(
+                "AE_FRONTEND_ORIGIN and AE_OAUTH_REDIRECT_BASE must use the same hostname "
+                "for OAuth state and session cookies"
+            )
+
+    def _oauth_providers_ready(self) -> bool:
+        enabled = set(self.oauth_enabled_providers)
+        return (
+            "github" in enabled
+            and self.github_client_id.get_secret_value()
+            and self.github_client_secret.get_secret_value()
+        ) or (
+            "gitcode" in enabled
+            and self.gitcode_client_id.get_secret_value()
+            and self.gitcode_client_secret.get_secret_value()
+        )
+
     @model_validator(mode="after")
     def production_identity_config(self):
-        # AiClusterHub 模式必须持有预共享 token，否则无法校验对接层透传身份。
-        if self.auth_mode == "aiclusterhub" and not self.aiclusterhub_token.get_secret_value():
-            raise ValueError(
-                "AiClusterHub auth mode requires AE_AICLUSTERHUB_TOKEN to be configured"
-            )
+        # AiClusterHub 模式必须持有可见 ASCII 的预共享 token：
+        # 非 ASCII 会让 secrets.compare_digest 在请求期抛 TypeError，故在启动时拒绝。
+        if self.auth_mode == "aiclusterhub":
+            token = self.aiclusterhub_token.get_secret_value()
+            if (
+                not token
+                or not token.isascii()
+                or not token.isprintable()
+                or any(char.isspace() for char in token)
+            ):
+                raise ValueError(
+                    "AiClusterHub auth mode requires AE_AICLUSTERHUB_TOKEN to be "
+                    "non-empty visible ASCII without whitespace"
+                )
         if self.environment != "production":
             return self
         if self.auth_mode == "local":
@@ -112,32 +143,19 @@ class Settings(BaseSettings):
             # 由 AiClusterHub 对接层注入 token 与用户头，不依赖 OAuth provider 凭据，
             # 但前端源与回调地址仍需为非本机的 HTTPS 地址。
             self._ensure_secure_public_endpoints()
+            # 只要配置了可用的 OAuth 提供方，登录入口仍会开放；此时回调与前端
+            # 必须同主机名，否则 state/会话 Cookie 无法在回调时携带。
+            if self._oauth_providers_ready():
+                self._ensure_oauth_same_hostname()
             return self
         # oauth 模式：至少配置一个平台的完整应用凭据，否则拒绝启动。
-        enabled = set(self.oauth_enabled_providers)
-        providers_ready = (
-            "github" in enabled
-            and self.github_client_id.get_secret_value()
-            and self.github_client_secret.get_secret_value()
-        ) or (
-            "gitcode" in enabled
-            and self.gitcode_client_id.get_secret_value()
-            and self.gitcode_client_secret.get_secret_value()
-        )
-        if not providers_ready:
+        if not self._oauth_providers_ready():
             raise ValueError(
                 "Production OAuth requires at least one fully configured enabled provider "
                 "(matching credentials for a provider listed in AE_OAUTH_ENABLED_PROVIDERS)"
             )
         self._ensure_secure_public_endpoints()
-        if (
-            urllib.parse.urlsplit(self.frontend_origin).hostname
-            != urllib.parse.urlsplit(self.oauth_redirect_base).hostname
-        ):
-            raise ValueError(
-                "AE_FRONTEND_ORIGIN and AE_OAUTH_REDIRECT_BASE must use the same hostname "
-                "for OAuth state and session cookies"
-            )
+        self._ensure_oauth_same_hostname()
         return self
 
 

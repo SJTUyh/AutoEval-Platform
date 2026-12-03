@@ -108,7 +108,7 @@ async def _cleanup_user(sessions, user_id) -> None:
         await session.commit()
 
 
-async def _make_password_admin(sessions, username: str, password: str):
+async def _make_password_admin(sessions, username: str, password: str, role: str = "admin"):
     """直接插入原生入口的管理员账号、密码凭据与有效会话。"""
     session_id = uuid_lib.uuid4()
     async with sessions() as session:
@@ -117,7 +117,7 @@ async def _make_password_admin(sessions, username: str, password: str):
             provider_uid=username.lower(),
             login=username,
             display_name=username,
-            role="admin",
+            role=role,
         )
         session.add(user)
         await session.flush()
@@ -275,7 +275,9 @@ async def test_t_id_08_business_api_accessible_with_hub_identity_live(isolated_d
             response = await client.get(
                 "/api/autoeval/v1/evaluation-tasks", headers=_hub_headers(user_id)
             )
-        assert response.status_code not in (401, 403)
+        assert response.status_code == 200
+        payload = response.json()
+        assert isinstance(payload.get("data"), list)
     finally:
         await _cleanup_hub_user(app.state.sessions, user_id)
         await app.state.engine.dispose()
@@ -438,3 +440,126 @@ def test_t_cfg_02_production_hub_mode_requires_https_public_endpoints():
             frontend_origin="https://localhost",
             oauth_redirect_base="https://app.example.com",
         )
+
+
+def test_t_cfg_03_token_must_be_visible_ascii():
+    with pytest.raises(ValidationError):
+        _settings(auth_mode="aiclusterhub", aiclusterhub_token="密钥")
+    with pytest.raises(ValidationError):
+        _settings(auth_mode="aiclusterhub", aiclusterhub_token="has space")
+    with pytest.raises(ValidationError):
+        _settings(auth_mode="aiclusterhub", aiclusterhub_token=" token")
+
+
+def test_t_cfg_04_hub_mode_with_oauth_provider_requires_same_hostname():
+    with pytest.raises(ValidationError):
+        _settings(
+            environment="production",
+            auth_mode="aiclusterhub",
+            aiclusterhub_token="hub-secret",
+            oauth_enabled_providers=["github"],
+            github_client_id="gid",
+            github_client_secret="gsec",
+            frontend_origin="https://app.example.com",
+            oauth_redirect_base="https://auth.example.com",
+        )
+
+
+async def test_t_id_10_name_refresh_on_later_request_live(isolated_database_url):
+    user_id = _uid("rename")
+    app = _make_app(_hub_settings(isolated_database_url))
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            first = await client.get(
+                "/api/autoeval/v1/auth/me",
+                headers={TOKEN_HEADER: TOKEN, USER_ID_HEADER: user_id},
+            )
+            assert first.status_code == 200
+            assert first.json()["data"]["login"] == f"hub-{user_id}"
+            second = await client.get(
+                "/api/autoeval/v1/auth/me", headers=_hub_headers(user_id, name="alice")
+            )
+            assert second.status_code == 200
+            assert second.json()["data"]["login"] == "alice"
+            assert second.json()["data"]["display_name"] == "alice"
+        stored = await _fetch_hub_user(app.state.sessions, user_id)
+        assert stored.login == "alice"
+        assert stored.display_name == "alice"
+    finally:
+        await _cleanup_hub_user(app.state.sessions, user_id)
+        await app.state.engine.dispose()
+
+
+async def test_t_adm_05_cannot_promote_hub_account_live(isolated_database_url):
+    app = _make_app(_hub_settings(isolated_database_url))
+    username = f"admin-{uuid_lib.uuid4().hex[:8]}"
+    admin_user, session_id = await _make_password_admin(
+        app.state.sessions, username, "admin-pass-123"
+    )
+    user_id = _uid("promote")
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            assert (
+                await client.get("/api/autoeval/v1/auth/me", headers=_hub_headers(user_id))
+            ).status_code == 200
+        stored = await _fetch_hub_user(app.state.sessions, user_id)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            cookies={"ae_session": str(session_id)},
+        ) as admin_client:
+            response = await admin_client.patch(
+                f"/api/autoeval/v1/admin/users/{stored.id}", json={"role": "admin"}
+            )
+        assert response.status_code == 403
+        refreshed = await _fetch_hub_user(app.state.sessions, user_id)
+        assert refreshed.role == "regular"
+    finally:
+        await _cleanup_hub_user(app.state.sessions, user_id)
+        await _cleanup_user(app.state.sessions, admin_user.id)
+        await app.state.engine.dispose()
+
+
+async def test_t_adm_06_last_superadmin_ignores_hub_account_live(isolated_database_url):
+    app = _make_app(_hub_settings(isolated_database_url))
+    username = f"admin-{uuid_lib.uuid4().hex[:8]}"
+    admin_user, session_id = await _make_password_admin(
+        app.state.sessions, username, "admin-pass-123", role="superadmin"
+    )
+    user_id = _uid("ghost")
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            assert (
+                await client.get("/api/autoeval/v1/auth/me", headers=_hub_headers(user_id))
+            ).status_code == 200
+        stored = await _fetch_hub_user(app.state.sessions, user_id)
+        # 模拟历史数据：透传账号曾被提升为超管。
+        async with app.state.sessions() as session:
+            row = await session.get(PlatformUser, stored.id)
+            row.role = "superadmin"
+            await session.commit()
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            cookies={"ae_session": str(session_id)},
+        ) as admin_client:
+            downgrade_self = await admin_client.patch(
+                f"/api/autoeval/v1/admin/users/{admin_user.id}", json={"role": "regular"}
+            )
+            demote_ghost = await admin_client.patch(
+                f"/api/autoeval/v1/admin/users/{stored.id}", json={"role": "regular"}
+            )
+        assert downgrade_self.status_code == 409
+        assert demote_ghost.status_code == 200
+        refreshed = await _fetch_hub_user(app.state.sessions, user_id)
+        assert refreshed.role == "regular"
+    finally:
+        await _cleanup_hub_user(app.state.sessions, user_id)
+        await _cleanup_user(app.state.sessions, admin_user.id)
+        await app.state.engine.dispose()
