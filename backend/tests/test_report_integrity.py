@@ -1,3 +1,6 @@
+import hashlib
+import io
+import json
 import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -5,7 +8,37 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 
-from autoeval.reporting import leaderboards, report_integrity
+from autoeval.reporting import leaderboards, report_integrity, reports
+
+
+async def test_catalog_shares_one_client_and_reads_each_current_object(monkeypatch):
+    run = SimpleNamespace(id=uuid.uuid4())
+    snapshot = SimpleNamespace(sha256="a" * 64)
+    body = {
+        "schema_version": "gpqa-report.v1",
+        "run_id": str(run.id),
+        "snapshot_sha256": snapshot.sha256,
+        "execution_origin": "real",
+        "validity": "complete",
+        "summary": {"accuracy": 0},
+    }
+    raw = json.dumps(body).encode()
+    objects = {"good": raw, "damaged": b"{}"}
+    rows = [
+        (SimpleNamespace(**body, object_key=key, sha256=hashlib.sha256(raw).hexdigest()), run, snapshot)
+        for key in objects
+    ]
+    client = Mock()
+    client.get_object.side_effect = lambda Bucket, Key: {"Body": io.BytesIO(objects[Key])}
+    factory = Mock(return_value=client)
+    monkeypatch.setattr(reports, "storage", factory)
+    settings = SimpleNamespace(s3_bucket="fixture")
+    assert await reports.catalog_evidence(settings, []) == []
+    factory.assert_not_called()
+    assert await reports.catalog_evidence(settings, rows) == [("verified", body), ("invalid", None)]
+    factory.assert_called_once_with(settings)
+    assert client.get_object.call_count == len(rows)
+    client.close.assert_called_once_with()
 
 
 @pytest.mark.parametrize(

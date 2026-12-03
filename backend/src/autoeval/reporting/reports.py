@@ -2,9 +2,13 @@
 
 import asyncio
 import uuid
+from contextlib import closing
 from datetime import UTC, datetime
+from functools import partial
+from time import perf_counter
 from typing import Any, Literal
 
+import anyio
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -14,7 +18,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from autoeval.analysis import ReportAnalysis, analysis_status_for
 from autoeval.catalog.benchmarks import compare_baseline
-from autoeval.catalog.datasets import read_manifest
+from autoeval.catalog.datasets import read_manifest, storage
 from autoeval.catalog.models import BenchmarkBaseline
 from autoeval.evaluation.models import EvaluationReport
 from autoeval.identity.guards import (
@@ -26,7 +30,7 @@ from autoeval.identity.guards import (
 from autoeval.infrastructure.audit import record_audit
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.infrastructure.responses import Envelope, TotalPageEnvelope
-from autoeval.reporting.report_integrity import verified_report_body
+from autoeval.reporting.report_integrity import verified_report_body, verify_report_body_sync
 from autoeval.reporting.report_view import ACCURACY_DATASETS, report_data, report_task_type
 
 router = APIRouter(prefix="/api/autoeval/v1/reports", tags=["reports"])
@@ -116,6 +120,33 @@ class ReportPage(TotalPageEnvelope[ReportView]):
     filters: ReportFilters
 
 
+async def catalog_evidence(settings, rows):
+    if not rows:
+        return []
+    try:
+        client = await anyio.to_thread.run_sync(storage, settings)
+    except (BotoCoreError, ClientError):
+        return [("unavailable", None)] * len(rows)
+    except ValueError:
+        return [("invalid", None)] * len(rows)
+
+    # The task group joins every reader before the shared connection pool closes.
+    results = [None] * len(rows)
+    capacity = asyncio.Semaphore(8)
+
+    async def check(index, row):
+        async with capacity:
+            results[index] = await anyio.to_thread.run_sync(
+                partial(verify_report_body_sync, settings, *row[:3], client=client)
+            )
+
+    with closing(client):
+        async with anyio.create_task_group() as group:
+            for index, row in enumerate(rows):
+                group.start_soon(check, index, row)
+    return results
+
+
 @router.get("", response_model=ReportPage)
 async def catalog(
     request: Request,
@@ -185,13 +216,9 @@ async def catalog(
             )).all()
             baselines = (await session.scalars(select(BenchmarkBaseline))).all()
 
-        semaphore = asyncio.Semaphore(8)
-
-        async def check(row):
-            async with semaphore:
-                return await verified_report_body(request.app.state.settings, *row[:3])
-
-        evidence = await asyncio.gather(*(check(row) for row in selected))
+        started = perf_counter()
+        evidence = await catalog_evidence(request.app.state.settings, selected)
+        request.state.report_validation_ms = (perf_counter() - started) * 1000
         data = []
         for row, (status, body) in zip(selected, evidence, strict=True):
             job = row[3]

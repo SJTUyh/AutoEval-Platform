@@ -38,4 +38,4 @@ Lite 和全量清单均通过真实 SSH 容器预检：Planner、适配器、AIS
 - TypeScript 与 Vite 构建通过。
 - 真实服务器接口：仅返回 2 条可选配置；备份回读通过；错误资源 422、旧配置 409。
 - 真实 Chrome：错资源隐藏配置并提示；正确资源可选新版及两份清单；自动环境检查通过；无页面异常，未提交模型任务。
-- 截图：[AutomationBench 配置就绪](../deliverables/automationbench-config-ready-20261117.png)。
+- 截图：[AutomationBench 配置就绪](../deliverables/automationbench/automationbench-config-ready-20261117.png)。

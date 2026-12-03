@@ -8,7 +8,99 @@ AutoEval 面向单团队、单工作空间。控制台提供「精度测评」�
 
 已有演示环境的用户可连接 VPN 后打开 [AutoEval](https://179.214.2.3/) 或 [Langfuse](https://179.214.2.3:8443/)。首次访问所需的证书和代理设置见 [Langfuse 接入说明](docs/langfuse-integration.md)。
 
-[当前能力与验证范围](#当前能力与验证范围) · [快速启动](#快速启动) · [跑通一次测评](#跑通一次测评) · [问题排查](#问题排查)
+[本地界面导览](#本地界面导览) · [当前能力与验证范围](#当前能力与验证范围) · [快速启动](#快速启动) · [跑通一次测评](#跑通一次测评) · [问题排查](#问题排查)
+
+## 本地界面导览
+
+以下为本地 v1.0.0 前端的实际页面。浏览器使用演示身份、标准仓样例和模拟任务与报告数据。图中分数仅用于说明界面。
+
+**首页**
+
+![首页的精度测评入口、最近任务与最近报告](docs/screenshots/v1.0.0/home.png)
+
+<details>
+<summary>控制台与测评配置（5 张）</summary>
+
+在控制台选择精度或性能测评。需要维护输入时，进入测评配置，核对整库预览中的提交号、配置组和文件，再确认登记。
+
+**精度测评**
+
+![选择模型服务、数据集和样本清单](docs/screenshots/v1.0.0/accuracy.png)
+
+**性能测评**
+
+![选择推理模式、执行节点和负载参数](docs/screenshots/v1.0.0/performance.png)
+
+**标准配置**
+
+![远程同步、离线导入和已登记版本](docs/screenshots/v1.0.0/standard-inputs.png)
+
+**整库预览**
+
+![同一提交下各模型和基准的文件明细](docs/screenshots/v1.0.0/import-preview.png)
+
+**自定义配置**
+
+![维护自定义配置的测评参数](docs/screenshots/v1.0.0/custom-config.png)
+
+</details>
+
+<details>
+<summary>任务管理与执行证据（4 张）</summary>
+
+从任务管理打开任务，先看执行进度，再查工具快照。样本有多次尝试时，可以打开对应尝试的证据。
+
+**任务管理**
+
+![任务状态、资源和报告入口](docs/screenshots/v1.0.0/tasks.png)
+
+**任务总览**
+
+![运行阶段和样本执行记录](docs/screenshots/v1.0.0/task-overview.png)
+
+**监控快照**
+
+![工具运行状态和快照列表](docs/screenshots/v1.0.0/monitor.png)
+
+**Case 证据**
+
+![单次尝试的状态与错误信息](docs/screenshots/v1.0.0/case.png)
+
+</details>
+
+<details>
+<summary>报告管理与数据集结果（3 张）</summary>
+
+从报告列表进入总览，查看清单范围与基线对比。打开数据集结果可进一步核对该数据集的样本和评分。
+
+**报告管理**
+
+![报告筛选和报告列表](docs/screenshots/v1.0.0/reports.png)
+
+**报告总览**
+
+![GPQA Lite 样本范围与准确率对比](docs/screenshots/v1.0.0/report-overview.png)
+
+**数据集结果**
+
+![单个数据集的评分概况与比较基线](docs/screenshots/v1.0.0/dataset-result.png)
+
+</details>
+
+<details>
+<summary>测评榜单与数据工作台（2 张）</summary>
+
+榜单可按数据集、指标和来源筛选。管理员在数据工作台维护候选成绩、来源及评审记录。
+
+**测评榜单**
+
+![同一数据集下的成绩和测评条件](docs/screenshots/v1.0.0/leaderboard.png)
+
+**数据工作台**
+
+![榜单录入、评审与历史记录](docs/screenshots/v1.0.0/workbench.png)
+
+</details>
 
 ## 当前能力与验证范围
 

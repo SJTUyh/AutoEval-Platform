@@ -1,3 +1,4 @@
+import { Archive, Download, FolderOpen, GitBranch, PackageOpen, RefreshCw, Upload } from "lucide-react";
 import { ResourceMultiSelect } from "../planning/ResourceMultiSelect";
 import { groupSshHosts } from "../planning/sshHosts";
 import type { Resource, Target as PlanningTarget } from "../evaluation/types";
@@ -5,7 +6,7 @@ import { displayModelName } from "./modelIdentities";
 import "./StandardInputDrawers.css";
 import { AdapterFields } from "./AdapterFields";
 import { useEffect, useRef, useState } from "react";
-import { apiGet, apiGetOptions, apiGetPage, apiPost } from "../../shared/api";
+import { apiGet, apiGetOptions, apiGetPage, apiPost, apiPostZip } from "../../shared/api";
 import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
 import { OffsetPagination } from "../../shared/ui/OffsetPagination";
 
@@ -356,6 +357,9 @@ export function StandardInputs({ target, datasets = [] }: { target?: PlanningTar
     return () => controller.abort();
   }, [revision]);
 
+  const [selection, setSelection] = useState<{ files: File[]; folder: boolean } | null>(null);
+  const [commit, setCommit] = useState("");
+  const sourceName = selection?.folder ? selection.files[0]?.webkitRelativePath.split("/")[0] : selection?.files[0]?.name;
   const [preview, setPreview] = useState<Preview | null>(null);
   const [ref, setRef] = useState("main");
   const [message, setMessage] = useState("");
@@ -372,13 +376,74 @@ export function StandardInputs({ target, datasets = [] }: { target?: PlanningTar
     return () => controller.abort();
   }, [offset, revision, versionFilter, modelFilter, datasetFilter, benchmarks]);
   const perform = async (fn: () => Promise<void>) => { if (busy) return; setBusy(true); setMessage(""); try { await fn(); } catch (error) { setMessage(error instanceof Error ? error.message : "请求失败"); } finally { setBusy(false); } };
-  return <section className="configuration-management stack"><div className="spread"><h3>标准仓输入</h3><button disabled={busy} onClick={() => setRevision((v) => v + 1)}>刷新输入版本</button></div><p className="muted">同步标准与来源附件，保留不可变版本；导入后可校验输入并绑定模型服务，执行环境在控制台发起测评时检查。</p>
-    <div className="inline"><label>分支、Tag 或提交<input aria-label="标准仓分支或提交" value={ref} onChange={(e) => { setRef(e.target.value); setPreview(null); }} /></label><button disabled={busy} onClick={() => void perform(async () => { setPreview(null); setPreview(await apiPost<Preview>("/standard-inputs/sync-preview", { ref })); })}>同步预览</button><label>离线输入包<input className="standard-package-upload" aria-label="选择离线输入包" type="file" accept=".json,application/json" disabled={busy} onChange={(e) => { const file = e.target.files?.[0]; if (!file) return; setPreview(null); void perform(async () => { if (file.size > 3_000_000) throw Error("输入包不能超过 3 MB"); setPreview(await apiPost<Preview>("/standard-inputs/preview", JSON.parse(await file.text()))); }); e.target.value = ""; }} /></label></div>
-    <small>离线目录先使用后台 import_standard_inputs 工具生成输入包。远程分支会先固定为完整提交号。</small>
-    {message && <p role="status">{message}</p>}
+  const previewFiles = (files: File[], folder: boolean) => {
+    if (!files.length) return;
+    setSelection({ files, folder });
+    setPreview(null);
+    void perform(async () => {
+      const file = files[0];
+      if (!folder && /\.json$/i.test(file.name)) {
+        if (file.size > 3_000_000) throw Error("输入包不能超过 3 MB");
+        setPreview(await apiPost<Preview>("/standard-inputs/preview", JSON.parse(await file.text())));
+        return;
+      }
+      if ((commit || folder) && !/^[0-9a-f]{40}$/.test(commit)) throw Error("请填写标准仓的 40 位 Git 提交号，再点击预览所选来源");
+      if (!folder) {
+        if (!/\.zip$/i.test(file.name)) throw Error("请选择 JSON 或 ZIP 文件");
+        if (file.size > 8_000_000) throw Error("ZIP 不能超过 8 MB");
+        const result = await apiPostZip<Preview>("/standard-inputs/archive-preview" + (commit ? "?revision=" + commit : ""), file);
+        setPreview(result);
+        return;
+      }
+      const raw: Record<string, string> = {};
+      let total = 0;
+      for (const item of files) {
+        const parts = item.webkitRelativePath.split("/").slice(1);
+        if (parts.length !== 3 || parts[0].startsWith(".") ||
+          !["AutomationBench", "DeepSWE", "MMMU-Pro", "GPQA_Diamond"].includes(parts[1]) ||
+          !["standard_config.json", "benchmark_config.json", "baseline.json"].includes(parts[2])) continue;
+        const path = parts.join("/");
+        if (path in raw) throw Error("重复路径：" + path);
+        total += item.size;
+        if (total > 2_000_000 || Object.keys(raw).length >= 300) throw Error("标准文件超过 300 个或总计超过 2 MB：" + path);
+        try { raw[path] = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await item.arrayBuffer()); }
+        catch { throw Error("无法读取 UTF-8 文件：" + path); }
+      }
+      if (!Object.keys(raw).length) throw Error("未找到标准输入，请选择包含模型目录的仓库根目录");
+      setPreview(await apiPost<Preview>("/standard-inputs/preview", { revision: commit, files: raw }));
+    });
+  };
+  const needsCommit = selection && (selection.folder || /\.zip$/i.test(sourceName || ""));
+  return <section className="configuration-management stack standard-library">
+    <header className="library-heading"><h3>标准仓输入</h3><p>选择来源并预览差异，确认后登记为可追溯的输入版本。</p></header>
+    <div className="library-sources">
+      <section className="library-source">
+        <h4><GitBranch aria-hidden="true" size={18} />远程同步</h4>
+        <label>分支、Tag 或提交
+          <span className="library-ref"><input aria-label="标准仓分支或提交" disabled={busy} value={ref} onChange={e => { setRef(e.target.value); setPreview(null); }} />
+            <button disabled={busy || !ref.trim()} onClick={() => void perform(async () => { setSelection(null); setPreview(null); setPreview(await apiPost<Preview>("/standard-inputs/sync-preview", { ref })); })}>同步预览</button>
+          </span>
+        </label>
+      </section>
+      <section className="library-source">
+        <div className="library-source-title"><h4><PackageOpen aria-hidden="true" size={18} />离线导入</h4>
+          <a href="/autoeval-standard-inputs.example.json" download="autoeval-standard-inputs.example.json"><Download size={15} aria-hidden="true" />下载 JSON 模板</a>
+        </div>
+        <p>选择 JSON 输入包、标准仓 ZIP 或本地仓库根目录。</p>
+        <div className="library-pickers">
+          <label><Upload size={16} aria-hidden="true" />选择 JSON / ZIP<input aria-label="选择离线输入包" type="file" accept=".json,.zip" disabled={busy} onChange={e => { previewFiles(Array.from(e.target.files || []), false); e.target.value = ""; }} /></label>
+          <label><FolderOpen size={16} aria-hidden="true" />选择仓库文件夹<input aria-label="选择仓库文件夹" type="file" ref={el => el?.setAttribute("webkitdirectory", "")} disabled={busy} onChange={e => { previewFiles(Array.from(e.target.files || []), true); e.target.value = ""; }} /></label>
+        </div>
+        {sourceName && <small>所选来源：{sourceName}</small>}
+        {needsCommit && <label>离线仓库提交号<span className="library-ref"><input value={commit} disabled={busy} placeholder="40 位 Git 提交号" onChange={e => { setCommit(e.target.value.trim()); setPreview(null); setMessage(""); }} />
+          <button disabled={busy} onClick={() => previewFiles(selection.files, selection.folder)}>预览所选来源</button></span></label>}
+      </section>
+    </div>
+    {message && <p className="library-status" role="status">{message}</p>}
     {preview && <section className="standard-import-preview" aria-label="导入预览">
       <header>
         <h3>导入预览</h3>
+        <p>模型 {new Set(preview.entries.map(row => row.source_model)).size} · 基准 {new Set(preview.entries.map(row => row.benchmark)).size} · 配置组 {preview.entries.length} · 文件 {Object.keys(preview.bundle.files).length}</p>
         <div className="preview-revision">
           <span>版本 Tag：{tagLabel(tags, preview.bundle.revision)}</span>
           <span>提交：<code>{preview.bundle.revision}</code></span>
@@ -403,11 +468,12 @@ export function StandardInputs({ target, datasets = [] }: { target?: PlanningTar
         setMessage("标准输入已登记。");
       })}>确认登记输入版本</button></footer>
     </section>}
-    <div className="inline" aria-label="标准输入筛选">
+    <div className="library-list-title"><h3>已登记版本</h3><button disabled={busy} onClick={() => setRevision(v => v + 1)}><RefreshCw size={15} aria-hidden="true" />刷新输入版本</button></div>
+    <div className="library-filters" aria-label="标准输入筛选">
       <label>版本<select aria-label="筛选标准版本" value={versionFilter} onChange={e => { setVersionFilter(e.target.value); setOffset(0); }}><option value="latest">最新导入版本{latestLabel && ` · ${latestLabel}`}</option><option value="all">全部版本</option>{options.revisions.filter(r => tags.tags.some(tag => tag.revision === r)).map(r => <option key={r} value={r}>{tagLabel(tags, r)} · {r.slice(0, 12)}</option>)}</select></label>
       <label>模型<select aria-label="筛选标准模型" value={modelFilter} onChange={e => { setModelChoice(e.target.value); setOffset(0); }}><option value="">全部模型</option>{modelOptions.map(m => <option key={m} value={m}>{m}</option>)}</select></label>
       <label>数据集<select aria-label="筛选标准数据集" value={datasetFilter} onChange={e => { setDatasetFilter(e.target.value); setOffset(0); }}><option value="">全部数据集</option>{benchmarks.length > 1 && <option value={selectedDatasets}>已选数据集 · {benchmarks.join("、")}</option>}{datasetOptions.map(d => <option key={d} value={d}>{d}</option>)}</select></label>
     </div>
-    <div className="table-wrap"><table><thead><tr><th>来源模型</th><th>基准 / 变体</th><th>版本 / 提交</th><th>状态</th><th>操作</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td>{row.source_model}</td><td>{row.benchmark}<small>平台内部映射：{row.mapping?.dataset || "未提供映射"} / {row.mapping?.variant || "—"}</small></td><td title={row.revision}>{tagLabel(tags, row.revision)}<small>{row.revision.slice(0, 12)}</small></td><td>{row.standard_config_status === "complete" ? "标准配置齐备" : row.startup_missing ? "使用平台启动模板" : "待核对标准配置"}<small>服务：{row.service_status === "bound" ? "已绑定" : "未绑定"}</small><small>{row.latest_compilation ? row.latest_compilation.input_ready ? "最近快照：输入齐备" : "最近快照：待补全" : "尚未保存快照"}</small></td><td><ManagementDrawer title="查看输入详情"><InputDetail entry={row} revision={revision} preferredTargetId={row.source_model === consoleModel ? target?.id : undefined} onSaved={() => setRevision(v => v + 1)} /></ManagementDrawer></td></tr>)}</tbody></table></div>{!rows.length && <p className="empty">暂无标准仓输入版本</p>}<OffsetPagination label="标准输入" offset={offset} nextOffset={next} onChange={setOffset} disabled={busy} />
+    <div className="table-wrap"><table><thead><tr><th>来源模型</th><th>基准 / 变体</th><th>版本 / 提交</th><th>状态</th><th>操作</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td>{row.source_model}</td><td>{row.benchmark}<small>平台内部映射：{row.mapping?.dataset || "未提供映射"} / {row.mapping?.variant || "—"}</small></td><td title={row.revision}>{tagLabel(tags, row.revision)}<small>{row.revision.slice(0, 12)}</small></td><td>{row.standard_config_status === "complete" ? "标准配置齐备" : row.startup_missing ? "使用平台启动模板" : "待核对标准配置"}<small>服务：{row.service_status === "bound" ? "已绑定" : "未绑定"}</small><small>{row.latest_compilation ? row.latest_compilation.input_ready ? "最近快照：输入齐备" : "最近快照：待补全" : "尚未保存快照"}</small></td><td><ManagementDrawer title="查看输入详情"><InputDetail entry={row} revision={revision} preferredTargetId={row.source_model === consoleModel ? target?.id : undefined} onSaved={() => setRevision(v => v + 1)} /></ManagementDrawer></td></tr>)}</tbody></table></div>{!rows.length && <div className="library-empty"><Archive size={24} aria-hidden="true" /><span>暂无标准仓输入版本</span></div>}<OffsetPagination label="标准输入" offset={offset} nextOffset={next} onChange={setOffset} disabled={busy} />
   </section>;
 }

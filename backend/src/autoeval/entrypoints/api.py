@@ -201,10 +201,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request, exc):
+        message = "Invalid request"
+        if request.url.path == "/api/autoeval/v1/standard-inputs/preview":
+            error = exc.errors()[0]
+            field = ".".join(str(part) for part in error["loc"][1:])
+            message = f"请检查输入包 {field}：{error['msg']}"
         return JSONResponse(
             status_code=422,
             content={
-                "error": {"code": "VALIDATION_ERROR", "message": "Invalid request"},
+                "error": {"code": "VALIDATION_ERROR", "message": message},
                 "request_id": request.state.request_id,
             },
         )
