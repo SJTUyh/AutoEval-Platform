@@ -332,6 +332,7 @@ async def test_performance_submission_and_report_catalog_postgres(tmp_path, monk
                 await session.flush()
                 body = {
                     "target_id": str(target.id),
+                    "ignore_budget": True,
                     "resource_id": str(node),
                     "resource_kind": "customer_ssh",
                     "performance": {
@@ -450,6 +451,36 @@ async def test_performance_submission_and_report_catalog_postgres(tmp_path, monk
                     assert (await client.get(url, params=filters | extra)).json()["total"] == 0
                 empty = (await client.get(url, params=filters | {"analysis_status": state, "offset": 1})).json()
                 assert empty["data"] == [] and empty["total"] == 1
+
+                from types import SimpleNamespace
+                from unittest.mock import AsyncMock
+
+                from autoeval.evaluation.models import ExecutionRound, ExecutionShard
+                image = task["execution_template"]["image_id"].encode()
+                node_adapter = SimpleNamespace(command=lambda _: image)
+                monkeypatch.setattr("autoeval.evaluation.resume_preview.isolated_transport",
+                                    AsyncMock(return_value=node_adapter))
+                replay = f"{endpoint}/{run}/jobs/{child.id}/retry"
+                preview = (await client.get(replay + "-preview")).json()["data"]
+                assert preview["sample_count"] == 0 and not preview["blockers"]
+                accepted = await client.post(replay, json={k: preview[k] for k in ("scope_sha256", "source_round")},
+                                             headers={"Idempotency-Key": "replay-perf"})
+                assert accepted.status_code == 202, accepted.text
+                async with sessions() as session, session.begin():
+                    shard = await session.scalar(select(ExecutionShard).join(ExecutionRound)
+                                                 .where(ExecutionRound.run_id == run))
+                    assert shard.payload == child.payload
+                    shard.state = "succeeded"
+                    shard.summary = child.summary
+                await orchestration.finish(sessions, settings, run, snap.canonical_body, [shard], False,
+                                           round_id=shard.round_id)
+                history = (await client.get(f"{endpoint}/{run}/rounds")).json()["data"]["rounds"]
+                assert [r["number"] for r in history] == [1, 2]
+                assert history[0]["report_id"] != history[1]["report_id"]
+                assert history[1]["operation"] == "job_retry"
+                detail = (await client.get(f"{endpoint}/{run}")).json()["data"]
+                assert detail["current_round"] == 2 and detail["datasets"][0]["id"] == str(shard.id)
+                assert (await client.get(f"{endpoint}/{run}/report")).status_code == 200
         finally:
             await tx.rollback()
 

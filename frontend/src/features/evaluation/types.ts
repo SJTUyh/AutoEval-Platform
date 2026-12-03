@@ -32,6 +32,7 @@ export type Profile = {
   official: boolean;
   versions: string[];
   items: string[];
+  versionMeta?: Record<string, { createdBy: string; createdAt: string; updatedAt: string }>;
   data?: Record<string, Record<string, Param>>;
 };
 
@@ -90,6 +91,7 @@ export type DatasetResult = {
 
 export type RunDetail = Pick<Run, "id" | "state" | "created_at"> & {
   follow_up_enabled?: boolean;
+  job_retry_enabled?: boolean;
   current_round?: number;
   job_environments?: JobEnvironment[];
   datasets?: DatasetResult[];

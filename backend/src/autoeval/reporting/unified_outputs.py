@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException, Request
@@ -219,6 +220,15 @@ class InvalidUnifiedOutput(ValueError):
     """The source result fails the frozen output contract."""
 
 
+@asynccontextmanager
+async def archive_transaction(sessions, session):
+    if session is not None:
+        yield session
+    else:
+        async with sessions() as writer, writer.begin():
+            yield writer
+
+
 async def archive_output(
     sessions,
     settings,
@@ -230,6 +240,7 @@ async def archive_output(
     *,
     append_attempts=False,
     adaptor_revision=CURRENT_ADAPTOR,
+    existing_session=None,
 ):
     try:
         cases, summary = parse_output(raw, expected, default_dataset)
@@ -240,7 +251,7 @@ async def archive_output(
     run_id = uuid.UUID(str(run_id))
     if not collection_key or len(collection_key) > 128:
         raise ValueError("Invalid collection key")
-    async with sessions() as session, session.begin():
+    async with archive_transaction(sessions, existing_session) as session:
         run = await session.scalar(
             select(EvaluationRun).where(EvaluationRun.id == run_id).with_for_update()
         )

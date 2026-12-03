@@ -792,8 +792,17 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                             assert child.summary["archive_error_type"] == "OSError"
                             assert not lease.released
                             remote.remove.assert_not_awaited()
-                    return {"result": {"unified_result": unified, "tool_exit_code": 0}}
+                    return {"result": {
+                        "unified_result": unified,
+                        "tool_exit_code": 0,
+                        "job_outputs": [{"path": "output/verifier/run.log", "size": 90_000}],
+                    }}
 
+                remote.job_root = AsyncMock(return_value="/jobs")
+                monkeypatch.setattr(
+                    "autoeval.planning.planning_observations.collect_file",
+                    AsyncMock(return_value={"state": "missing_file"}),
+                )
                 remote.collect.side_effect = report_terminal_lease
                 for module in (
                     "autoeval.planning.artifacts",
@@ -822,7 +831,8 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                 class StopPolling(Exception):
                     pass
 
-                ticks = iter(range(0, 280, 40))
+                ticks = iter(range(8))
+
                 def heartbeat():
                     if next(ticks, None) is None:
                         raise StopPolling
@@ -831,10 +841,12 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                     from itertools import count
 
                     m.setattr(orchestration, "time", SimpleNamespace(monotonic=count(0, 40).__next__))
-                    m.setattr(remote, "collect", AsyncMock(side_effect=ValueError("private detail")))
+                    failure = ValueError("private detail")
+                    errors = [failure, OSError(), OSError(), failure, failure, failure]
+                    m.setattr(remote, "collect", AsyncMock(side_effect=errors))
                     with pytest.raises(StopPolling):
                         await orchestration.execute(app.state.sessions, settings, retry_id, heartbeat)
-                    assert remote.collect.await_count == 3
+                    assert remote.collect.await_count == len(errors)
                     remote.remove.assert_not_awaited()
                     async with app.state.sessions() as session:
                         paused = await session.get(DatasetExecution, saved_child.id)
@@ -865,6 +877,15 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                     assert run.state == "completed"
                     assert evidence.sample_id == "0" and evidence.object_key in objects
                     assert collection.object_key in objects
+                    from autoeval.catalog.datasets import read_manifest
+                    from autoeval.reporting.models import UnifiedArtifact
+
+                    outputs = await session.scalar(select(UnifiedArtifact).where(
+                        UnifiedArtifact.run_id == retry_id,
+                        UnifiedArtifact.collection_key == f"job-outputs:{saved_child.id}",
+                    ))
+                    bundle = await asyncio.to_thread(read_manifest, settings, outputs)
+                    assert bundle["files"][0]["preview_error"] == "missing_file"
 
                 response = await c.get(f"/api/autoeval/v1/evaluation-tasks/{retry_id}")
                 assert response.status_code == 200, response.text
@@ -873,6 +894,39 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                     "finish_count": 1, "total_count": 1,
                     "source": "archived_case_executions", "snapshot_kind": "final",
                 }
+
+                accepted = await send("r13-cancel-paused-archive", harbor)
+                assert accepted.status_code == 202
+                paused_id = uuid.UUID(accepted.json()["data"]["run_id"])
+                with monkeypatch.context() as m:
+                    collect = AsyncMock(side_effect=ValueError("private detail"))
+                    m.setattr(remote, "collect", collect)
+                    m.setattr(orchestration, "time", SimpleNamespace(monotonic=count(0, 40).__next__))
+
+                    async def status_then_cancel(job):
+                        if collect.await_count == 3:
+                            async with app.state.sessions() as session:
+                                child = await session.get(DatasetExecution, uuid.UUID(job.submission_key))
+                                assert "自动归档已暂停" in child.summary["diagnostic"]
+                            response = await c.post(f"/api/autoeval/v1/evaluation-tasks/{paused_id}/cancel")
+                            assert response.status_code == 202
+                        return SimpleNamespace(state="succeeded")
+
+                    m.setattr(remote, "status", status_then_cancel)
+                    cancel = AsyncMock(return_value=SimpleNamespace(state="succeeded"))
+                    m.setattr(remote, "cancel", cancel, raising=False)
+                    async with asyncio.timeout(30):
+                        await orchestration.execute(app.state.sessions, settings, paused_id)
+                    cancel.assert_awaited_once()
+                    assert collect.await_count == 4
+                    async with app.state.sessions() as session:
+                        run = await session.get(EvaluationRun, paused_id)
+                        child = await session.scalar(select(DatasetExecution).where(
+                            DatasetExecution.run_id == paused_id
+                        ))
+                        assert run.state == child.state == "cancelled"
+                        assert child.summary["archive_pending"]
+                        assert child.summary["validity"] == "partial"
 
                 accepted = await send("r13-cancel-during-container-start", harbor)
                 assert accepted.status_code == 202

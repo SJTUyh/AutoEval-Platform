@@ -1,3 +1,5 @@
+import json
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -13,6 +15,10 @@ def test_console_tabs_drafts_pool_and_explicit_submit(browser_page, submit_agent
         request = route.request
         path = urlsplit(request.url).path.split("/api/autoeval/v1")[-1]
         data = []
+        if path == "/auth/me":
+            route.fulfill(json={"data": {"id": "fixture-user", "provider": "local", "login": "fixture",
+                                         "display_name": "Fixture User", "role": "superadmin"}})
+            return
         if request.method == "POST":
             writes.append((path, request.post_data_json))
         if path == "/ssh-resources":
@@ -109,6 +115,75 @@ def test_console_tabs_drafts_pool_and_explicit_submit(browser_page, submit_agent
         "concurrency": [1, 4],
         "trace_limit": 2,
     }
+
+
+def test_preflight_host_capacity_read_error_and_recovery(browser_page):
+    page, url, _ = browser_page
+    reason = "host_capacity"
+    created = "2026-12-01T02:00:00Z"
+    started = "2026-12-01T02:00:05Z"
+
+    def mock(route):
+        path = urlsplit(route.request.url).path.split("/api/autoeval/v1")[-1]
+        data = []
+        if path == "/auth/me":
+            route.fulfill(json={"data": {"id": "fixture-user", "provider": "local", "login": "fixture",
+                                         "display_name": "Fixture User", "role": "superadmin"}})
+            return
+        if path == "/target-bindings":
+            data = [{"id": "model", "remote_model": "Fixture"}]
+        elif path == "/ssh-resources":
+            data = [{"id": "node", "binding_key": "Node"}]
+        elif path == "/planning/resources/preflight":
+            data = {"id": "check", "state": "pending"}
+        elif path == "/planning/probes/check":
+            if reason == "unavailable":
+                route.fulfill(status=503)
+                return
+            data = {"id": "check", "state": "pending", "created_at": created}
+            if reason == "passed":
+                data.update(state="completed", started_at=started, updated_at="2026-12-01T02:00:12Z",
+                            result={"execution_ready": True})
+            elif reason == "checking":
+                data.update(state="running", started_at=started, result={"preflight_progress": {
+                    "assignments": {"AISBench": "node"},
+                    "events": [{"stage": "checking", "at": started, "dataset": "AISBench"}],
+                }})
+            else:
+                data["queue"] = {"reason": reason, "host_in_use": 2, "host_limit": 2}
+                if reason == "cleanup_pending":
+                    data["queue"]["worker_online"] = False
+                    data.update(state="running", started_at=started)
+        route.fulfill(json={"data": data, "next_offset": None})
+
+    page.route("**/api/autoeval/v1/**", mock)
+    page.goto(url + "/#console/performance")
+    package = Path(__file__).resolve().parents[3] / "frontend/package.json"
+    expect(page.get_by_text("v" + json.loads(package.read_bytes())["version"], exact=True)).to_be_visible()
+    page.get_by_label("模型服务", exact=True).select_option("model")
+    page.get_by_label("SSH 执行节点").select_option("node")
+    page.get_by_role("button", name="环境预检").click()
+    submit = page.get_by_role("button", name="提交性能测评")
+    expect(page.get_by_text("等待主机预检名额 · 2/2 已占用")).to_be_visible()
+    expect(page.get_by_role("timer", name="排队耗时")).to_be_visible()
+    reason = "worker_offline"
+    expect(page.get_by_text("未检测到预检 Worker")).to_be_visible()
+    reason = "matching_check"
+    expect(page.get_by_text("等待相同配置的预检结果")).to_be_visible()
+    reason = "unavailable"
+    expect(page.get_by_text("最近成功刷新", exact=False)).to_be_visible()
+    expect(submit).to_be_disabled()
+    reason = "checking"
+    expect(page.get_by_text("校验工具与数据")).to_be_visible()
+    expect(page.get_by_text("最近成功刷新", exact=False)).not_to_be_visible()
+    reason = "cleanup_pending"
+    expect(page.get_by_text("等待清理确认")).to_be_visible()
+    expect(page.get_by_text("未检测到预检 Worker")).to_be_visible()
+    expect(submit).to_be_disabled()
+    reason = "passed"
+    expect(submit).to_be_enabled()
+    expect(page.get_by_text("排队耗时 5秒", exact=True)).to_be_visible()
+    expect(page.get_by_text("检查耗时 7秒", exact=True)).to_be_visible()
 
 
 def test_filter_and_view_performance_csv(browser_page):

@@ -75,3 +75,10 @@ erDiagram
 | `test_config_item(config_version_id)` | `test_config_version(id)` | 否 | no | RESTRICT |
 | `unified_output_artifact(run_id)` | `evaluation_run(id)` | 否 | no | RESTRICT |
 | `unified_result_collection(run_id)` | `evaluation_run(id)` | 否 | no | RESTRICT |
+
+
+### 配置版本与创建人筛选
+
+配置列表的 `mine=true` 在服务端分页前按创建人筛选。每行的 `version` 标识展示的版本，`latest_version` 是同一 `config_key` 的全局最新版本号。向该配置追加版本时将读取到的 `latest_version` 作为 `expected_version` 提交。读取后若有其他人追加版本，保存返回 409，刷新后可重试。
+
+新建配置和测评使用稳定用户 ID 记录归属。OAuth 登录检测到改名时，在同一事务中为可唯一归属的旧记录补上稳定 ID，保留当时的登录名用于展示。跨提供方同名的纯登录名记录、平台未记录原登录名的历史改名无法据此确认归属。

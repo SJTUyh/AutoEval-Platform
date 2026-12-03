@@ -1,8 +1,10 @@
 # 从 OBS 准备 AutoEval 运行镜像
 
+已有平台升级时，先按[平台发布与离线升级](platform-release.md)选取与目标提交匹配的应用包。以下快照用于准备基础设施、执行节点资源或复现历史环境。
+
 2026-11-24 的 Linux AMD64 快照覆盖 GPQA、MMMU-Pro、AutomationBench、DeepSWE 使用的镜像，以及平台和 Langfuse 服务。9 个归档、136 个不同镜像 ID 均列在 `obs://aisbench/images/autoeval/runtime-20261124/manifest.json`。同目录 `README.md` 提供路径总表。后续快照需按新的清单和独立确认的摘要核对。
 
-DeepSWE 新 x86 部署选用指定的 Ubuntu 24.04 / Python 3.12 执行镜像 `obs://aisbench/images/agent_time/ais_bench_agent_runtime_image_v3.1-20261119-master-ubuntu24.04-py312-x86_64.tar.gz`。先从该独立路径取得执行镜像，再从快照选取对应任务镜像。归档 SHA-256、Docker 标签、镜像 ID 及离线启动命令见 [DeepSWE x86 部署与验收](deepswe-pier-x86.md)。复现旧任务时使用其冻结的模板和镜像。
+复现 DeepSWE 原生 Pier x86 验收时使用 Ubuntu 24.04 / Python 3.12 执行镜像 `obs://aisbench/images/agent_time/ais_bench_agent_runtime_image_v3.1-20261119-master-ubuntu24.04-py312-x86_64.tar.gz`。先从该独立路径取得执行镜像，再从快照选取对应任务镜像。归档 SHA-256、Docker 标签、镜像 ID 及离线启动命令见 [DeepSWE x86 部署与验收](deepswe-pier-x86.md)。控制台的 AISBench/Harbor 任务按目标发布的工具锁和已验收的执行模板选镜像。
 
 ## 按目标选包
 

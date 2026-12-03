@@ -300,6 +300,10 @@ def test_preflight_elapsed_and_all_pool_nodes():
     def mock(route):
         path = route.request.url.split("/api/autoeval/v1", 1)[1].split("?")[0]
         data = []
+        if path == "/auth/me":
+            route.fulfill(json={"data": {"id": "fixture-user", "provider": "local", "login": "fixture",
+                                         "display_name": "Fixture User", "role": "superadmin"}})
+            return
         if path == "/target-bindings":
             data = [{"id": "model", "remote_model": "Test model"}]
         elif path == "/planning/options":
@@ -319,7 +323,10 @@ def test_preflight_elapsed_and_all_pool_nodes():
         elif path == "/ssh-resources":
             data = [{"id": n, "binding_key": n, "host": "shared.test", "port": 22} for n in node_ids]
         elif path == "/planning/active-probe":
-            data = None
+            data = {"id": "other-probe", "state": "running"}
+        elif path == "/planning/probes/other-probe":
+            route.fulfill(status=503)
+            return
         elif path == "/planning/resources/preflight":
             assert route.request.post_data_json["resource_ids"] == ["worker", "standby"]
             attempts.append(datetime.now(UTC))
@@ -366,7 +373,7 @@ def test_preflight_elapsed_and_all_pool_nodes():
         for dataset in datasets:
             page.get_by_label("启用 " + dataset).check()
         page.get_by_role("button", name="环境检查", exact=True).click()
-        timer = page.get_by_role("timer", name="环境检查已耗时")
+        timer = page.get_by_role("timer", name="检查耗时")
         expect(timer).to_be_visible()
         expect(timer).not_to_have_text(timer.inner_text())
         nodes = page.get_by_role("region", name="数据集执行节点")
@@ -397,7 +404,9 @@ def test_preflight_elapsed_and_all_pool_nodes():
         assert len(attempts) == check_count
         assert next(t for t in estimates[-1]["tasks"] if t["dataset"] == "GPQA")["concurrency"] == 6
         expect(summary.get_by_text("4/4 通过")).to_be_visible()
-        expect(summary.get_by_text("· 耗时 7秒")).to_be_visible()
+        expect(summary.get_by_text("排队耗时 0秒")).to_be_visible()
+        expect(summary.get_by_text("检查耗时 7秒")).to_be_visible()
+        expect(page.get_by_text("规划作业状态暂不可读，正在重试。")).to_be_visible()
         expect(summary.locator(".planning-blocker")).to_have_count(0)
         expect(summary.get_by_role("button", name="提交测评")).to_be_enabled()
         details = page.locator(".preflight-details")

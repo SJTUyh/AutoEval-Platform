@@ -2639,6 +2639,133 @@
         }
       }
     },
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/jobs/{job_id}/retry-preview": {
+      "get": {
+        "tags": [
+          "evaluation tasks"
+        ],
+        "summary": "Job Retry Preview",
+        "operationId": "job_retry_preview_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__retry_preview_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_FollowUpPreview_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/jobs/{job_id}/retry": {
+      "post": {
+        "tags": [
+          "evaluation tasks"
+        ],
+        "summary": "Retry Job",
+        "operationId": "retry_job_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__retry_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FollowUpConfirmation"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_FollowUpAccepted_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/autoeval/v1/evaluation-tasks/{run_id}/resume-preview": {
       "get": {
         "tags": [
@@ -3127,6 +3254,16 @@
               "default": false,
               "title": "Include Test"
             }
+          },
+          {
+            "name": "mine",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Mine"
+            }
           }
         ],
         "responses": {
@@ -3178,7 +3315,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Envelope_TaskEnvironmentFields_"
+                  "$ref": "#/components/schemas/Envelope_TaskDetailView_"
                 }
               }
             }
@@ -3960,6 +4097,16 @@
               "type": "boolean",
               "default": false,
               "title": "Include Test"
+            }
+          },
+          {
+            "name": "mine",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Mine"
             }
           }
         ],
@@ -6426,6 +6573,16 @@
               ],
               "title": "Task Type"
             }
+          },
+          {
+            "name": "mine",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Mine"
+            }
           }
         ],
         "responses": {
@@ -7222,6 +7379,16 @@
       },
       "BatchCasePreview": {
         "properties": {
+          "job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReplayJob"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "source_round": {
             "type": "integer",
             "title": "Source Round"
@@ -7874,6 +8041,11 @@
       },
       "ConfigListItem": {
         "properties": {
+          "latest_version": {
+            "type": "integer",
+            "title": "Latest Version",
+            "description": "该配置所有版本中的最新版本号，用于保存时的并发校验"
+          },
           "id": {
             "type": "string",
             "title": "Id"
@@ -7901,6 +8073,22 @@
           "content_hash": {
             "type": "string",
             "title": "Content Hash"
+          },
+          "created_by": {
+            "type": "string",
+            "title": "Created By"
+          },
+          "created_by_name": {
+            "type": "string",
+            "title": "Created By Name"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
           },
           "source_url": {
             "anyOf": [
@@ -7968,6 +8156,7 @@
         },
         "type": "object",
         "required": [
+          "latest_version",
           "id",
           "config_key",
           "display_name",
@@ -7975,6 +8164,10 @@
           "version_label",
           "kind",
           "content_hash",
+          "created_by",
+          "created_by_name",
+          "created_at",
+          "updated_at",
           "source_url",
           "source_revision",
           "source_sha256",
@@ -8274,6 +8467,22 @@
           "content_hash": {
             "type": "string",
             "title": "Content Hash"
+          },
+          "created_by": {
+            "type": "string",
+            "title": "Created By"
+          },
+          "created_by_name": {
+            "type": "string",
+            "title": "Created By Name"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
           }
         },
         "type": "object",
@@ -8281,7 +8490,11 @@
           "id",
           "config_key",
           "version",
-          "content_hash"
+          "content_hash",
+          "created_by",
+          "created_by_name",
+          "created_at",
+          "updated_at"
         ],
         "title": "CreatedConfig"
       },
@@ -9064,10 +9277,10 @@
         ],
         "title": "Envelope[SubmittedRun]"
       },
-      "Envelope_TaskEnvironmentFields_": {
+      "Envelope_TaskDetailView_": {
         "properties": {
           "data": {
-            "$ref": "#/components/schemas/TaskEnvironmentFields"
+            "$ref": "#/components/schemas/TaskDetailView"
           },
           "request_id": {
             "type": "string",
@@ -9079,7 +9292,7 @@
           "data",
           "request_id"
         ],
-        "title": "Envelope[TaskEnvironmentFields]"
+        "title": "Envelope[TaskDetailView]"
       },
       "Envelope_TaskRoundsView_": {
         "properties": {
@@ -9471,6 +9684,11 @@
             "const": "directory",
             "title": "State"
           },
+          "partial": {
+            "type": "boolean",
+            "title": "Partial",
+            "default": false
+          },
           "archived": {
             "anyOf": [
               {
@@ -9543,8 +9761,8 @@
               "binary",
               "pending",
               "removed",
+              "partial",
               "missing_file",
-              "not_archived",
               "unverified",
               "unavailable",
               "wrong_storage",
@@ -9769,6 +9987,16 @@
       },
       "FollowUpPreview": {
         "properties": {
+          "job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReplayJob"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "source_round": {
             "type": "integer",
             "title": "Source Round"
@@ -10160,6 +10388,28 @@
       },
       "JobStatus": {
         "properties": {
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "queue": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreflightQueue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "type": "string",
             "title": "Id"
@@ -11082,6 +11332,59 @@
         ],
         "title": "PlanningOptions"
       },
+      "PreflightQueue": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "enum": [
+              "awaiting_worker",
+              "host_capacity",
+              "matching_check",
+              "worker_offline",
+              "cleanup_pending"
+            ],
+            "title": "Reason"
+          },
+          "worker_online": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worker Online"
+          },
+          "host_in_use": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host In Use"
+          },
+          "host_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host Limit"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "PreflightQueue"
+      },
       "ProbeInput": {
         "properties": {
           "resource_id": {
@@ -11317,6 +11620,39 @@
         ],
         "title": "RegisteredDataset"
       },
+      "ReplayJob": {
+        "properties": {
+          "job_round": {
+            "type": "integer",
+            "title": "Job Round"
+          },
+          "dataset": {
+            "type": "string",
+            "title": "Dataset"
+          },
+          "tool_revision": {
+            "type": "string",
+            "title": "Tool Revision"
+          },
+          "payload_sha256": {
+            "type": "string",
+            "title": "Payload Sha256"
+          },
+          "metered": {
+            "type": "boolean",
+            "title": "Metered"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_round",
+          "dataset",
+          "tool_revision",
+          "payload_sha256",
+          "metered"
+        ],
+        "title": "ReplayJob"
+      },
       "ReportFilters": {
         "properties": {
           "models": {
@@ -11435,6 +11771,18 @@
           "created_at": {
             "type": "string",
             "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          },
+          "created_by": {
+            "type": "string",
+            "title": "Created By"
+          },
+          "created_by_name": {
+            "type": "string",
+            "title": "Created By Name"
           },
           "validity": {
             "type": "string",
@@ -11559,6 +11907,9 @@
           "run_id",
           "execution_kind",
           "created_at",
+          "updated_at",
+          "created_by",
+          "created_by_name",
           "validity",
           "evidence_status",
           "summary",
@@ -12236,6 +12587,25 @@
         ],
         "title": "TargetInput"
       },
+      "TaskDetailView": {
+        "properties": {
+          "job_environments": {
+            "items": {
+              "$ref": "#/components/schemas/JobEnvironmentView"
+            },
+            "type": "array",
+            "title": "Job Environments"
+          },
+          "job_retry_enabled": {
+            "type": "boolean",
+            "title": "Job Retry Enabled",
+            "default": false
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "title": "TaskDetailView"
+      },
       "TaskEnvironmentFields": {
         "properties": {
           "job_environments": {
@@ -12357,6 +12727,18 @@
             "type": "string",
             "title": "Created At"
           },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          },
+          "created_by": {
+            "type": "string",
+            "title": "Created By"
+          },
+          "created_by_name": {
+            "type": "string",
+            "title": "Created By Name"
+          },
           "report_id": {
             "anyOf": [
               {
@@ -12421,6 +12803,9 @@
           "id",
           "state",
           "created_at",
+          "updated_at",
+          "created_by",
+          "created_by_name",
           "report_id",
           "remote_model",
           "resource_kind",

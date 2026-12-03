@@ -4,7 +4,7 @@ import uuid
 from typing import Literal
 
 from botocore.exceptions import BotoCoreError, ClientError
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 from sqlalchemy import String, cast, func, or_, select
 
@@ -22,6 +22,13 @@ from autoeval.evaluation.service import (
     planned_run_report,
 )
 from autoeval.evaluation.submission import submit_planned_run
+from autoeval.identity.guards import (
+    Principal,
+    actor_label,
+    owner_condition,
+    owner_login,
+    require_user,
+)
 from autoeval.infrastructure.models import EvaluationRun, RunEvent, RunSnapshot
 from autoeval.infrastructure.responses import (
     Accepted,
@@ -78,6 +85,9 @@ class TaskListItem(BaseModel):
     id: str
     state: str
     created_at: str
+    updated_at: str
+    created_by: str
+    created_by_name: str
     report_id: str | None
     remote_model: str | None
     resource_kind: str | None
@@ -87,6 +97,7 @@ class TaskListItem(BaseModel):
 
 
 router = APIRouter(prefix="/api/autoeval/v1/evaluation-tasks", tags=["evaluation tasks"])
+USER_GUARD = Depends(require_user)
 SCOPES = ["local-operator:evaluation", "local-operator:orchestration"]
 READ_SCOPES = [*SCOPES, "local-operator:unified-fixture"]
 
@@ -134,7 +145,16 @@ class FollowUpSample(BaseModel):
     attempt_ids: tuple[str, ...]
 
 
+class ReplayJob(BaseModel):
+    job_round: int
+    dataset: str
+    tool_revision: str
+    payload_sha256: str
+    metered: bool
+
+
 class FollowUpPreview(BaseModel):
+    job: ReplayJob | None = None
     source_round: int
     operation: str
     target: dict[str, str]
@@ -164,6 +184,17 @@ async def follow_up_preview(run_id, request, operation, target):
         run = await session.get(EvaluationRun, run_id)
         scope = await preview_scope(session, request.app.state.settings, run, operation, target)
     return envelope({**scope.selection, "scope_sha256": scope.scope_sha256}, request)
+
+
+@router.get("/{run_id}/jobs/{job_id}/retry-preview", response_model=Envelope[FollowUpPreview])
+async def job_retry_preview(run_id: uuid.UUID, job_id: uuid.UUID, request: Request):
+    return await follow_up_preview(run_id, request, "job_retry", {"job_id": str(job_id)})
+
+
+@router.post("/{run_id}/jobs/{job_id}/retry", status_code=202, response_model=Envelope[FollowUpAccepted])
+async def retry_job(run_id: uuid.UUID, job_id: uuid.UUID, request: Request,
+                    body: FollowUpConfirmation, idempotency_key: str = Header(min_length=1, max_length=256)):
+    return await confirm_follow_up(run_id, request, body, idempotency_key, "job_retry", {"job_id": str(job_id)})
 
 
 @router.get("/{run_id}/resume-preview", response_model=Envelope[FollowUpPreview])
@@ -246,7 +277,10 @@ async def retry_case(
 
 @router.post("", status_code=202, response_model=Envelope[SubmittedRun])
 async def submit(
-    body: SubmitTask | PerformanceTask, request: Request, idempotency_key: str = Header(min_length=1, max_length=256)
+    body: SubmitTask | PerformanceTask,
+    request: Request,
+    idempotency_key: str = Header(min_length=1, max_length=256),
+    principal: Principal = USER_GUARD,
 ):
     # No Planner job/plan ID is accepted. Final parameters are validated and frozen normally.
     inputs = body if isinstance(body, PerformanceTask) else PlanInput(**body.model_dump(), recommend=False)
@@ -256,6 +290,7 @@ async def submit(
         inputs,
         None,
         idempotency_key,
+        actor=actor_label(principal),
     )
     return envelope(data, request)
 
@@ -269,6 +304,8 @@ async def list_tasks(
     resource_kind: str | None = None,
     query: str = "",
     include_test: bool = False,
+    mine: bool = False,
+    principal: Principal = USER_GUARD,
 ):
     if offset < 0 or not 1 <= limit <= 200:
         raise HTTPException(422, "Invalid pagination")
@@ -298,9 +335,17 @@ async def list_tasks(
                 body["remote_model"].astext.ilike(term, escape="\\"),
             )
         )
+    if mine:
+        conditions.append(owner_condition(EvaluationRun.created_by, principal))
+    updated_at = (
+        select(func.max(RunEvent.created_at))
+        .where(RunEvent.run_id == EvaluationRun.id)
+        .correlate(EvaluationRun)
+        .scalar_subquery()
+    )
     async with request.app.state.sessions() as session:
         base = (
-            select(EvaluationRun, RunSnapshot, EvaluationReport.id)
+            select(EvaluationRun, RunSnapshot, EvaluationReport.id, updated_at)
             .join(RunSnapshot, RunSnapshot.run_id == EvaluationRun.id)
             .outerjoin(
                 EvaluationReport,
@@ -344,6 +389,9 @@ async def list_tasks(
                         "id": str(r.id),
                         "state": r.state,
                         "created_at": r.created_at.isoformat(),
+                        "updated_at": (updated or r.created_at).isoformat(),
+                        "created_by": r.created_by,
+                        "created_by_name": owner_login(r.created_by),
                         "report_id": str(report_id) if report_id else None,
                         "remote_model": s.canonical_body.get("remote_model"),
                         "resource_kind": s.canonical_body.get("resource_kind"),
@@ -362,7 +410,7 @@ async def list_tasks(
                         ]
                         or [s.canonical_body.get("dataset_key", "GPQA")],
                     }
-                    for r, s, report_id in rows[:limit]
+                    for r, s, report_id, updated in rows[:limit]
                 ],
                 request,
             ),
@@ -393,11 +441,17 @@ class TaskEnvironmentFields(BaseModel):
     job_environments: list[JobEnvironmentView] = Field(default_factory=list)
 
 
+class TaskDetailView(TaskEnvironmentFields):
+    job_retry_enabled: bool = False
+
+
 class TaskRoundsView(BaseModel):
     rounds: list[TaskEnvironmentFields]
 
 
-@router.get("/{run_id}", response_model=Envelope[TaskEnvironmentFields], response_model_exclude_unset=True)
+@router.get(
+    "/{run_id}", response_model=Envelope[TaskDetailView], response_model_exclude_unset=True
+)
 async def task_detail(run_id: uuid.UUID, request: Request):
     sessions = request.app.state.sessions
     async with sessions() as session:
@@ -410,9 +464,12 @@ async def task_detail(run_id: uuid.UUID, request: Request):
         data["follow_up_enabled"] = getattr(
             request.app.state.settings, "evaluation_follow_up_enabled", False
         )
+        data["job_retry_enabled"] = data["follow_up_enabled"]
         extra = await planned_run_detail(sessions, run_id)
         data.update(
-            datasets=extra["datasets"], estimate=extra["estimate"], dataset_report=extra["report"],
+            datasets=extra["datasets"],
+            estimate=extra["estimate"],
+            dataset_report=extra["report"],
             job_environments=extra["job_environments"],
         )
         async with sessions() as session:
@@ -420,6 +477,13 @@ async def task_detail(run_id: uuid.UUID, request: Request):
             tasks = frozen.canonical_body.get("inputs", {}).get("tasks", [])
             if frozen.canonical_body.get("task_type") == "performance":
                 data["follow_up_enabled"] = False
+                current = await session.scalar(select(ExecutionRound).where(
+                    ExecutionRound.run_id == run_id).order_by(ExecutionRound.number.desc()).limit(1))
+                data["current_round"] = current.number if current else 1
+                if current:
+                    shards = await session.scalars(select(ExecutionShard).where(
+                        ExecutionShard.round_id == current.id).order_by(ExecutionShard.position))
+                    data["datasets"] = [child_view(shard) for shard in shards]
             else:
                 await project_follow_up_detail(session, run_id, data, tasks)
             data["snapshot"]["dataset_configurations"] = [

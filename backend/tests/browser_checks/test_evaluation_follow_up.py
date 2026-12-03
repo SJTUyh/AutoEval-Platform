@@ -7,7 +7,7 @@ from playwright.sync_api import sync_playwright
 
 
 @pytest.mark.skipif(not os.getenv("AE_BROWSER_URL"), reason="Explicit browser URL required")
-@pytest.mark.parametrize("operation", ["resume", "case-retry", "blocked-case", "batch"])
+@pytest.mark.parametrize("operation", ["resume", "case-retry", "blocked-case", "batch", "job"])
 def test_confirm_from_original_task(operation):
     requests = []
     blocked = operation == "blocked-case"
@@ -40,6 +40,7 @@ def test_confirm_from_original_task(operation):
                 "id": "task",
                 "state": "failed" if blocked else "cancelled",
                 "run_mode": "exploration",
+                "job_retry_enabled": True,
                 "follow_up_enabled": True,
                 "snapshot": {"parameters": {}, "sample_count": 2, "remote_model": "Fixture"},
                 "cleanup": {"state": "cleaned", "attempt_count": 1},
@@ -48,6 +49,10 @@ def test_confirm_from_original_task(operation):
             }
             if operation == "batch":
                 data["datasets"].append({"id": "m", "dataset": "MMMU-Pro", "state": "failed"})
+        elif path == base + "/jobs/g/retry-preview":
+            data = {"source_round": 2, "job": {"job_round": 1, "dataset": "GPQA",
+                    "tool_revision": "fixture-v1"}, "scope_sha256": "a"*64, "sample_count": 2,
+                    "blockers": [], "samples": []}
         elif path == base + "/batch-case-retry-preview":
             assert route.request.post_data_json == {"cases": batch}
             data = {"source_round": 1, "scope_sha256": "a" * 64, "sample_count": 2,
@@ -99,7 +104,15 @@ def test_confirm_from_original_task(operation):
         page = browser.new_page()
         page.route("**/api/autoeval/v1/**", api)
         origin = os.environ["AE_BROWSER_URL"].rstrip("/")
-        if operation == "batch":
+        if operation == "job":
+            page.goto(origin + "/#run/task")
+            page.get_by_role("button", name="测评产物", exact=True).click()
+            page.get_by_label("执行作业").select_option("g")
+            page.get_by_role("button", name="按此作业重试", exact=True).click()
+            dialog = page.get_by_role("dialog", name="按此作业重试")
+            dialog.get_by_text("承接第 2 轮报告", exact=False).wait_for()
+            dialog.get_by_role("button", name="确认按此作业重试").click()
+        elif operation == "batch":
             page.goto(origin + "/#run/task")
             page.get_by_label("Case数据集筛选").select_option("GPQA")
             page.get_by_role("checkbox", name="选择本页 Case").check()
@@ -155,6 +168,8 @@ def test_confirm_from_original_task(operation):
         assert len(requests) == 1
         payload, headers = requests[0]
         expected = {"source_round": 1, "scope_sha256": "a" * 64}
+        if operation == "job":
+            expected["source_round"] = 2
         if operation == "batch":
             expected["cases"] = batch
         if operation == "case-retry":

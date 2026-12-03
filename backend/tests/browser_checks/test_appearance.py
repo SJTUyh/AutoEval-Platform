@@ -18,12 +18,15 @@ def mock_reads(page, workbench=False):
     def respond(route):
         assert route.request.method == "GET"
         path = route.request.url
-        if "/system/capabilities" in path:
+        if urlsplit(path).path.endswith("/auth/me"):
+            data = {"id": "fixture", "provider": "local", "login": "fixture",
+                    "display_name": "Fixture", "role": "admin"}
+        elif "/system/capabilities" in path:
             data = {"evaluation_enabled": True, "data_workbench_enabled": workbench}
         elif "/planning/options" in path:
             data = {"compilations": [], "manifests": [], "curves": []}
         elif urlsplit(path).path.endswith(
-            ("/target-bindings", "/resources", "/ssh-resources", "/reports")
+            ("/target-bindings", "/resources", "/ssh-resources", "/reports", "/evaluation-tasks")
         ):
             data = []
         else:
@@ -137,7 +140,7 @@ def test_color_contrast_persistence_and_reset(browser_page):
     for color in ["#ffffff", "#000000"]:
         dialog.get_by_label("取色器").fill(color)
         expect(field).to_have_value(color)
-        button = page.locator(".overview-hero .primary")
+        button = page.get_by_role("button", name="发起精度测评", exact=True)
         fg, bg = button.evaluate(
             "e => [getComputedStyle(e).color, getComputedStyle(e).backgroundColor]"
         )

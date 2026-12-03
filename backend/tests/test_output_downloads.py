@@ -11,7 +11,7 @@ import pytest
 from autoeval.evaluation import output_downloads
 from autoeval.evaluation.archived_executor_files import archived_files
 from autoeval.evaluation.models import DatasetExecution
-from autoeval.planning.planning_observations import archive_output_previews
+from autoeval.planning.planning_observations import OutputArchiveError, archive_output_previews
 from autoeval_runtime.debug_files import LIMIT
 
 
@@ -172,3 +172,32 @@ async def test_old_details_bind_only_unique_trial_and_exact_size(monkeypatch, am
     else:
         with file["stream"] as stream:
             assert stream.read().decode() == raw
+
+
+async def test_unavailable_oversized_preview_does_not_abort_archive(monkeypatch):
+    async def unavailable(*_args, **_kwargs):
+        return {"state": "too_large", "size": 47_000_000, "binary": False}
+
+    monkeypatch.setattr("autoeval.planning.planning_observations.collect_file", unavailable)
+    run, child = uuid4(), uuid4()
+    settings = SimpleNamespace(environment="development")
+    adapter = SimpleNamespace(debug_storage={"store": "fixture"})
+    items = [{"path": "output/verifier/run.log", "size": 47_000_000, "state": "separate"}]
+
+    saved = await archive_output_previews(settings, adapter, run, child, items, ())
+
+    assert saved[0]["state"] == "unavailable"
+    assert saved[0]["preview_error"] == "too_large"
+
+
+@pytest.mark.parametrize("size", [LIMIT, LIMIT + 1])
+async def test_wrong_storage_aborts_preview_archive(monkeypatch, size):
+    monkeypatch.setattr(
+        "autoeval.planning.debug_storage.browse_store",
+        lambda *_: {"state": "wrong_storage"},
+    )
+    with pytest.raises(OutputArchiveError, match="无法验证输出预览的来源"):
+        await archive_output_previews(
+            SimpleNamespace(environment="test"), SimpleNamespace(debug_storage={"store": "fixture"}),
+            uuid4(), uuid4(), [{"path": "output/test.log", "size": size, "state": "separate"}], (),
+        )

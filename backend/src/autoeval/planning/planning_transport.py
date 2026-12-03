@@ -222,6 +222,8 @@ class PlanningRemoteContainer(ArtifactExecutor):
             raise ValueError("Runtime readback mismatch")
 
     async def job_root(self, submission_key):
+        if root := getattr(self, "retained_root", None):
+            return root
         if getattr(self, "debug_storage", None):
             return ARTIFACT_ROOT
         key = str(uuid.UUID(submission_key))
@@ -612,9 +614,10 @@ class RecordedContainerMissing(ValueError):
 class IsolatedPlanningContainer(PlanningRemoteContainer):
     """An execution container whose Docker identity is scoped to one subtask."""
 
+    retained_root = None
+
     host_output_path = None
     output_probe = False
-    output_prepared = False
 
     def __init__(self, connection, owner, template):
         self.owner = str(__import__("uuid").UUID(str(owner)))
@@ -706,9 +709,13 @@ else:
                     uid_gid = identity.split(":")
                     if len(uid_gid) != 2 or not all(i.isdecimal() for i in uid_gid):
                         raise NodeEnvironmentUnavailable("output_directory_unavailable")
-                    self.output_prepared = True
                     argv += ["--mount", f"type=bind,src={path},dst={path}",
                              "--env", "AE_JOB_OUTPUT_DIR=" + path]
+                    if not self.output_probe:
+                        root = output_mount.workspace_root(path)
+                        workspace = root + "/" + self.owner
+                        argv += ["--env", "AE_RETAINED_JOB_ROOT=" + root,
+                                 "--mount", f"type=bind,src={workspace},dst={workspace}"]
                     if self.template["family"] != "harbor" or self.template.get("rootless_docker_helper"):
                         argv += ["--user", identity, "--env", "HOME=/tmp"]
                 for mount in self.template.get("readonly_mounts", []):
@@ -885,6 +892,15 @@ finally:
         if self.host_output_path and not output_mount.matches_mount(row, self.host_output_path):
             raise NodeEnvironmentUnavailable("output_mount_mismatch")
         self.container_id = row["Id"]
+        if self.host_output_path:
+            root = output_mount.workspace_root(self.host_output_path)
+            if "AE_RETAINED_JOB_ROOT=" + root in row["Config"].get("Env", []):
+                path = root + "/" + self.owner
+                if not any(m["Type"] == "bind" and m["Source"] == path and
+                           m["Destination"] == path and m["RW"] for m in row["Mounts"]) or any(
+                           m["Destination"].startswith(path + "/") for m in row["Mounts"]):
+                    raise NodeEnvironmentUnavailable("workspace_mount_mismatch")
+                self.retained_root = root
         if spec.get("kind") != "framework_smoke":
             validate_spec(spec)
 
@@ -922,7 +938,9 @@ finally:
                 self.control.command(client, [helper, "remove", self.owner])
                 if self.template.get("shared_trial_workdir"):
                     self._shared_workdir_command(client, "remove")
-            if self.output_probe and (row or self.output_prepared):
+            # A recovered worker can observe a removed container before the host
+            # directory cleanup has finished. The host command checks ownership.
+            if self.output_probe and self.host_output_path:
                 self.control.command(client, output_mount.host_command(self.host_output_path, "remove-probe"))
             return True
 

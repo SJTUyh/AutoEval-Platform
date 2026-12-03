@@ -49,6 +49,8 @@ from autoeval.planning.output_mount import job_output_path
 from autoeval.planning.planning_transport import (
     HarborDaemonUnavailable,
     NodeEnvironmentUnavailable,
+    PlanningDocker,
+    PlanningRemoteContainer,
     RecordedContainerMissing,
     execution_template,
     isolated_transport,
@@ -187,10 +189,16 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
             storage = resource_for_task(frozen["resource"], child.task_id).get("debug_storage")
             if storage:
                 adapters[child.id].debug_storage = storage
+        from autoeval.evaluation.workspace_archive import save_launch
+
+        for child in initial_children:
+            if child.launch_sha256 and isinstance(adapters[child.id], (PlanningRemoteContainer, PlanningDocker)):
+                await keep_heartbeat(heartbeat, asyncio.to_thread(save_launch, settings, run_id, child))
         target = await session.get(TargetBinding, inputs["target_id"])
         secret = FileSecretStore(settings.secret_store_path).model_key(target.credential_ref)
     # A replacement activity rechecks the same recorded job after operator repair.
     archive_attempts = {}
+    validation_failures = {}
     next_archive_at = {}
     while True:
         heartbeat()
@@ -227,8 +235,6 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                 child.state = "cancelled"
                 child.finished_at = datetime.now(UTC)
             if child.state not in DATASET_ACTIVE:
-                continue
-            if time.monotonic() < next_archive_at.get(child.id, 0):
                 continue
             if isolated:
                 async with sessions() as session:
@@ -268,7 +274,7 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                     sessions,
                     child,
                     state="unresolved",
-                    summary={"reason": "SSH execution state could not be verified"},
+                    summary={**(child.summary or {}), "reason": "SSH execution state could not be verified"},
                 )
                 child.state = "unresolved"
                 continue
@@ -299,6 +305,7 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                     child,
                     state="unresolved",
                     summary={
+                        **(child.summary or {}),
                         "reason": "Remote state uncertain; lease retained, no automatic resubmission"
                     },
                 )
@@ -328,6 +335,11 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                 continue
             from autoeval.planning.planning_observations import publish_lifecycle
 
+            # Always reconcile the job and process cancellation during archive backoff.
+            retry_at = next_archive_at.get(child.id, 0)
+            resume_for_cancel = cancelled and retry_at == float("inf")
+            if not resume_for_cancel and time.monotonic() < retry_at:
+                continue
             final_reader = getattr(adapter, "progress", None)
             if final_reader:
                 try:
@@ -356,6 +368,11 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                     heartbeat,
                     reason=getattr(observation, "reason", None),
                 )
+                from autoeval.evaluation.workspace_archive import preserve_workspace
+
+                await keep_heartbeat(heartbeat, preserve_workspace(
+                    sessions, settings, run_id, child, adapter, (secret, child_secret)
+                ))
             except Exception as exc:  # Isolated jobs retain evidence for retry.
                 if not isolated:
                     raise
@@ -363,7 +380,9 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
 
                 attempt = archive_attempts.get(child.id, 0) + 1
                 archive_attempts[child.id] = attempt
-                paused = isinstance(exc, ValueError) and attempt >= 3
+                streak = validation_failures.get(child.id, 0) + 1 if isinstance(exc, ValueError) else 0
+                validation_failures[child.id] = streak
+                paused = streak >= 3
                 delay = min(300, 4 * 2 ** min(attempt - 1, 7))
                 next_archive_at[child.id] = float("inf") if paused else time.monotonic() + delay
                 reason = str(exc) if isinstance(exc, OutputArchiveError) else "采集或校验归档证据失败"
@@ -375,16 +394,20 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                         run_id, child.id, attempt, type(exc).__name__,
                         [(f.filename, f.lineno, f.name) for f in frames],
                     )
-                await update_child(
-                    sessions, child,
-                    summary={
-                        **(child.summary or {}),
-                        "archive_pending": True,
-                        "archive_error_type": type(exc).__name__,
-                        "diagnostic": f"执行已结束，{reason}。{action}。",
-                    },
-                )
-                continue
+                summary = {
+                    **(child.summary or {}),
+                    "archive_pending": True,
+                    "archive_error_type": type(exc).__name__,
+                    "diagnostic": f"执行已结束，{reason}。{action}。",
+                }
+                if cancelled and (paused or resume_for_cancel):
+                    # Remote termination is verified. Normal isolated cleanup snapshots
+                    # the owned workspace before removal and retains the lease on failure.
+                    state = "cancelled"
+                    summary.update(validity="partial", diagnostic=f"任务已取消，{reason}，归档未完成。")
+                else:
+                    await update_child(sessions, child, summary=summary)
+                    continue
             if state == "failed" and summary is None:
                 remote_reason = getattr(observation, "reason", None)
                 reason = (
@@ -413,7 +436,9 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
             not cleanup_pending
             or not (round_id or getattr(settings, "evaluation_follow_up_enabled", False))
         ):
-            if round_id:
+            if round_id and frozen.get("task_type") == "performance":
+                await finish(sessions, settings, run_id, frozen, children, cancelled, round_id=round_id)
+            elif round_id:
                 from autoeval.evaluation.resume_finish import finish_round
 
                 await finish_round(
@@ -435,6 +460,20 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                 if current_run.cancel_requested_at is not None:
                     cancelled = True
                     break
+                if current and current.operation == "job_retry" and not isolated:
+                    pinned = resource_for_task(frozen["resource"], child.task_id).get("planning_container")
+                    if not getattr(adapter, "image_id", None) or pinned != [adapter.container_id, adapter.image_id]:
+                        stored = await session.get_one(type(child), child.id, with_for_update=True)
+                        stored.state = "failed"
+                        stored.finished_at = datetime.now(UTC)
+                        stored.summary = {"reason": "resource_changed", "dispatch_reconciled": True}
+                        continue
+                if child.launch_sha256 and child.launch_sha256 != digest(child.payload):
+                    stored = await session.get_one(type(child), child.id, with_for_update=True)
+                    stored.state = "failed"
+                    stored.finished_at = datetime.now(UTC)
+                    stored.summary = {"reason": "frozen_inputs_missing", "dispatch_reconciled": True}
+                    continue
                 if round_id:
                     blocker = await follow_up_target_blocker(session, settings, frozen)
                     blocker = blocker or await follow_up_budget_blocker(
@@ -467,6 +506,7 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                             resource_id=uuid.UUID(child.payload["assigned_resource_id"]),
                             template=child.payload["execution_template"],
                             state="creating",
+                            host_output_path=job_output_path(run_id, child.id),
                         )
                     )
                 stored.state = "submitting"
@@ -653,7 +693,7 @@ async def archive_terminal_child(
                 )
     round_id = getattr(child, "round_id", None)
     result = await adapter.collect(job)
-    collected = result.get("result") or {}
+    collected = dict(result.get("result") or {})
     config = child.payload.get("compilation", {}).get("config", {})
     if config.get("subcommand") in {"agentx", "llm_perf"} and config.get("params", {}).get("kind") in {"agentx", "inference"}:
         from autoeval.reporting.performance import archive_performance
@@ -664,7 +704,10 @@ async def archive_terminal_child(
         )
     if state == "succeeded" and collected.get("unified_result") is None:
         raise ValueError("Successful job has no unified result")
-    if any(collected.get(key) for key in ("native_files", "harbor_native_trials", "harbor_details", "job_outputs")):
+    # Read optional previews after committing the original scores. A lost runner
+    # during a large log download must not strand already-collected case evidence.
+    outputs = collected.pop("job_outputs", None)
+    if any(collected.get(key) for key in ("native_files", "harbor_native_trials", "harbor_details")):
         from autoeval.planning.planning_observations import archive_native
 
         await keep_heartbeat(heartbeat, archive_native(
@@ -747,6 +790,13 @@ async def archive_terminal_child(
             summary = {**summary, "tool_exit_code": 0, "diagnostic": collected["diagnostic"]}
         if state == "succeeded" and summary["validity"] != "complete":
             state = "failed"
+    if outputs:
+        from autoeval.planning.planning_observations import archive_native
+
+        await keep_heartbeat(heartbeat, archive_native(
+            sessions, settings, run_id, child, {"job_outputs": outputs}, child_secret,
+            adapter=adapter, model_secret=secret,
+        ))
     if state == "cancelled" and reason == "cancelled_before_launch":
         summary = {"reason": reason, "dispatch_reconciled": True}
     if result.get("sample_dispatch") is not None:
@@ -862,11 +912,18 @@ def gpqa_report_summary(summary, unified, task):
     }
 
 
-async def finish(sessions, settings, run_id, frozen, children, cancelled):
+async def finish(sessions, settings, run_id, frozen, children, cancelled, *, round_id=None):
     from autoeval.evaluation.models import EvaluationReport
 
     async with sessions() as session, session.begin():
         run = await session.get(EvaluationRun, run_id, with_for_update=True)
+        current = None
+        if round_id:
+            current = await session.scalar(select(ExecutionRound).where(ExecutionRound.run_id == run_id)
+                                           .order_by(ExecutionRound.number.desc()).limit(1))
+            if current is None or current.id != round_id or current.state in RUN_TERMINAL:
+                return
+            cancelled = cancelled or run.cancel_requested_at is not None
         datasets = [child_view(child) for child in children]
         for dataset in datasets:
             dataset["summary"] = report_summary(dataset["summary"])
@@ -928,6 +985,8 @@ async def finish(sessions, settings, run_id, frozen, children, cancelled):
                     },
                 },
             )
+        if current:
+            result["round"] = current.number
         key = f"planned-reports/{run_id}/{digest(result)}.json"
         await asyncio.to_thread(write_manifest, settings, key, canonical_manifest(result))
         session.add(
@@ -936,9 +995,27 @@ async def finish(sessions, settings, run_id, frozen, children, cancelled):
             )
         )
         if single_gpqa or performance:
+            version = number = 1
+            if current:
+                previous = await session.scalar(select(EvaluationReport).where(
+                    EvaluationReport.run_id == run_id, EvaluationReport.is_current
+                ))
+                number = current.number
+                if previous:
+                    previous.is_current = False
+                    version = previous.version + 1
+                    await session.flush()
+                current.state = (
+                    "cancelled" if cancelled else
+                    "completed" if children[0].state == "succeeded" else "failed"
+                )
+                if cancelled:
+                    current.cancel_requested_at = run.cancel_requested_at
+                    current.cancelled_at = datetime.now(UTC)
             session.add(
                 EvaluationReport(
                     run_id=run_id,
+                    version=version, execution_round=number,
                     validity=result["validity"],
                     snapshot_sha256=digest(frozen),
                     summary=result["summary"],

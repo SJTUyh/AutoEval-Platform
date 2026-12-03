@@ -43,6 +43,18 @@ python -m autoeval.reporting.recover_results RUN_UUID --republish-native-summary
 
 命令追加当前报告并记录旧报告 ID/SHA、原统一结果 SHA、原因和方法版本；相同输入重复执行幂等。它不从日志或 CSV 读取人工可改写的成绩，不启动执行器、适配器或模型，不新增 Case 尝试，也不改变失败状态、partial validity、异常 Case 空分、榜单或有效历史审批规则。
 
+## 已取消的 DeepSWE 作业恢复
+
+SSH 作业的统一结果先于可选文件预览入库。报告管理、任务详情和榜单按两位小数显示成绩，报告证据保留原始数值。
+
+首轮单数据集任务因 `recorded_container_missing` 取消、旧报告没有结果归档时，可以使用原 SSH 节点的持久化输出恢复。在完成目标库与对象存储备份后，为一次性恢复进程提供平台 API 环境，并将原节点的 `/data/autoeval/outputs/<run_uuid>` **按相同绝对路径只读挂载**。目录应包含子作业目录和同级隐藏归属回执。取原始报告完整 SHA-256，然后从后端环境执行：
+
+```text
+python -m autoeval.reporting.recover_results RUN_UUID --recover-mounted-output --expected-report-sha256 OLD_REPORT_SHA256 --reason "从同一次 DeepSWE 作业的持久化输出恢复"
+```
+
+恢复核对数据库登记的路径、归属回执、冻结样本及结构化评分，按原轮次归档 Case 并追加报告。原任务保持已取消，旧报告可按 ID 查阅。缺少统一结果、存在后续轮次或不能核验成绩时，事务回滚。核对新报告的证据状态、已归档样本数及准确率后，可移除恢复进程的只读挂载。
+
 ## 查询和页面
 
 - `/reports`、`/reports/{id}`：一任务一行，dataset_results 返回各数据集成绩及独立基线比较。
@@ -65,4 +77,6 @@ python -m autoeval.reporting.recover_results RUN_UUID --republish-native-summary
 
 当执行器已有终态而数据集摘要含 `archive_pending` 时，保留该作业的 Runner 和输出挂载。核对冻结的作业 ID、容器 ID、终态回执和文件归属。隔离执行器的 `output/` 逻辑路径使用已登记的宿主机挂载，历史作业沿用原作业目录。
 
-同一次执行活动内，归档失败后依次等待 4 秒、8 秒。连续确定性校验错误达到三次时暂停自动归档，其他异常继续退避至最多 300 秒。任务详情的数据集诊断显示重试或暂停原因。修复原因后，在确认该 Worker 上其他活动可安全交接的前提下切换 planning-execution Worker，让 Temporal 重试原执行活动。核对原 child 的样本、报告、对象哈希和环境回收后完成恢复。
+同一次执行活动内，归档失败后依次等待 4 秒、8 秒。连续确定性校验错误达到三次时暂停自动归档，临时错误会清零连续校验失败次数，重试间隔最多 300 秒。普通附件预览不可用时保留附件状态并继续归档评分；存储归属不匹配时拒绝归档。任务详情的数据集诊断显示重试或暂停原因。修复原因后，在确认该 Worker 上其他活动可安全交接的前提下切换 planning-execution Worker，让 Temporal 重试原执行活动。核对原 child 的样本、报告、对象哈希和环境回收后完成恢复。
+
+归档暂停期间仍核对远端状态。若用户取消任务，确认远端已结束后再尝试一次归档。归档仍失败时，子任务记录为已取消，保留归档待处理诊断。隔离 Runner 按现有回收流程保存作业现场，保存失败时保留容器和租约等待回收重试。

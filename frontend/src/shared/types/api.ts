@@ -895,6 +895,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/jobs/{job_id}/retry-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Job Retry Preview */
+        get: operations["job_retry_preview_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__retry_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/jobs/{job_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Retry Job */
+        post: operations["retry_job_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/autoeval/v1/evaluation-tasks/{run_id}/resume-preview": {
         parameters: {
             query?: never;
@@ -2225,6 +2259,7 @@ export interface components {
         };
         /** BatchCasePreview */
         BatchCasePreview: {
+            job?: components["schemas"]["ReplayJob"] | null;
             /** Source Round */
             source_round: number;
             /** Operation */
@@ -2433,6 +2468,11 @@ export interface components {
         };
         /** ConfigListItem */
         ConfigListItem: {
+            /**
+             * Latest Version
+             * @description 该配置所有版本中的最新版本号，用于保存时的并发校验
+             */
+            latest_version: number;
             /** Id */
             id: string;
             /** Config Key */
@@ -2447,6 +2487,14 @@ export interface components {
             kind: string;
             /** Content Hash */
             content_hash: string;
+            /** Created By */
+            created_by: string;
+            /** Created By Name */
+            created_by_name: string;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
             /** Source Url */
             source_url: string | null;
             /** Source Revision */
@@ -2573,6 +2621,14 @@ export interface components {
             version: number;
             /** Content Hash */
             content_hash: string;
+            /** Created By */
+            created_by: string;
+            /** Created By Name */
+            created_by_name: string;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
         };
         /** CredentialInput */
         CredentialInput: {
@@ -2861,9 +2917,9 @@ export interface components {
             /** Request Id */
             request_id: string;
         };
-        /** Envelope[TaskEnvironmentFields] */
-        Envelope_TaskEnvironmentFields_: {
-            data: components["schemas"]["TaskEnvironmentFields"];
+        /** Envelope[TaskDetailView] */
+        Envelope_TaskDetailView_: {
+            data: components["schemas"]["TaskDetailView"];
             /** Request Id */
             request_id: string;
         };
@@ -2999,6 +3055,11 @@ export interface components {
              * @constant
              */
             state: "directory";
+            /**
+             * Partial
+             * @default false
+             */
+            partial: boolean;
             /** Archived */
             archived?: boolean | null;
             /** Entries */
@@ -3028,7 +3089,7 @@ export interface components {
              * State
              * @enum {string}
              */
-            state: "binary" | "pending" | "removed" | "missing_file" | "not_archived" | "unverified" | "unavailable" | "wrong_storage" | "protected";
+            state: "binary" | "pending" | "removed" | "partial" | "missing_file" | "unverified" | "unavailable" | "wrong_storage" | "protected";
             /** Size */
             size?: number | null;
         };
@@ -3103,6 +3164,7 @@ export interface components {
         };
         /** FollowUpPreview */
         FollowUpPreview: {
+            job?: components["schemas"]["ReplayJob"] | null;
             /** Source Round */
             source_round: number;
             /** Operation */
@@ -3247,6 +3309,9 @@ export interface components {
         };
         /** JobStatus */
         JobStatus: {
+            /** Started At */
+            started_at?: string | null;
+            queue?: components["schemas"]["PreflightQueue"] | null;
             /** Id */
             id: string;
             /** Kind */
@@ -3588,6 +3653,20 @@ export interface components {
             /** Curves */
             curves: components["schemas"]["CurveOption"][];
         };
+        /** PreflightQueue */
+        PreflightQueue: {
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "awaiting_worker" | "host_capacity" | "matching_check" | "worker_offline" | "cleanup_pending";
+            /** Worker Online */
+            worker_online?: boolean | null;
+            /** Host In Use */
+            host_in_use?: number | null;
+            /** Host Limit */
+            host_limit?: number | null;
+        };
         /** ProbeInput */
         ProbeInput: {
             /**
@@ -3681,6 +3760,19 @@ export interface components {
             /** Last Passed At */
             last_passed_at: string | null;
         };
+        /** ReplayJob */
+        ReplayJob: {
+            /** Job Round */
+            job_round: number;
+            /** Dataset */
+            dataset: string;
+            /** Tool Revision */
+            tool_revision: string;
+            /** Payload Sha256 */
+            payload_sha256: string;
+            /** Metered */
+            metered: boolean;
+        };
         /** ReportFilters */
         ReportFilters: {
             /** Models */
@@ -3721,6 +3813,12 @@ export interface components {
             execution_kind: string;
             /** Created At */
             created_at: string;
+            /** Updated At */
+            updated_at: string;
+            /** Created By */
+            created_by: string;
+            /** Created By Name */
+            created_by_name: string;
             /** Validity */
             validity: string;
             /** Evidence Status */
@@ -4012,6 +4110,18 @@ export interface components {
             /** Credential Ref */
             credential_ref?: string | null;
         };
+        /** TaskDetailView */
+        TaskDetailView: {
+            /** Job Environments */
+            job_environments?: components["schemas"]["JobEnvironmentView"][];
+            /**
+             * Job Retry Enabled
+             * @default false
+             */
+            job_retry_enabled: boolean;
+        } & {
+            [key: string]: unknown;
+        };
         /** TaskEnvironmentFields */
         TaskEnvironmentFields: {
             /** Job Environments */
@@ -4064,6 +4174,12 @@ export interface components {
             state: string;
             /** Created At */
             created_at: string;
+            /** Updated At */
+            updated_at: string;
+            /** Created By */
+            created_by: string;
+            /** Created By Name */
+            created_by_name: string;
             /** Report Id */
             report_id: string | null;
             /** Remote Model */
@@ -5966,6 +6082,76 @@ export interface operations {
             };
         };
     };
+    job_retry_preview_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__retry_preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_FollowUpPreview_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    retry_job_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__retry_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "idempotency-key": string;
+            };
+            path: {
+                run_id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FollowUpConfirmation"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_FollowUpAccepted_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     resume_preview_api_autoeval_v1_evaluation_tasks__run_id__resume_preview_get: {
         parameters: {
             query?: never;
@@ -6186,6 +6372,7 @@ export interface operations {
                 resource_kind?: string | null;
                 query?: string;
                 include_test?: boolean;
+                mine?: boolean;
             };
             header?: never;
             path?: never;
@@ -6265,7 +6452,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Envelope_TaskEnvironmentFields_"];
+                    "application/json": components["schemas"]["Envelope_TaskDetailView_"];
                 };
             };
             /** @description Validation Error */
@@ -6707,6 +6894,7 @@ export interface operations {
                 limit?: number;
                 config_id?: string | null;
                 include_test?: boolean;
+                mine?: boolean;
             };
             header?: never;
             path?: never;
@@ -8230,6 +8418,7 @@ export interface operations {
                 query?: string | null;
                 review_status?: string | null;
                 task_type?: ("accuracy" | "performance" | "other") | null;
+                mine?: boolean;
             };
             header?: never;
             path?: never;

@@ -220,7 +220,11 @@ async def test_role_changes_require_superadmin_live(isolated_database_url):
     """角色变更收归超管：管理员不能提拔/降级任何人、不能停用管理员；
     超管可任免三角色；最后一位有效超管受保护；降级即时生效（旧会话 403）。"""
     settings = _settings(
-        auth_mode="oauth", oauth_enabled_providers=[], database_url=isolated_database_url
+        auth_mode="oauth",
+        oauth_enabled_providers=["github"],
+        github_client_id="test",
+        github_client_secret="test",
+        database_url=isolated_database_url,
     )
     app = _make_app(settings)
     engine, sessions = create_database(settings)

@@ -207,8 +207,12 @@ async def archive_output_previews(settings, adapter, run_id, child_id, entries, 
             if file["state"] in {"binary", "protected", "forbidden"}:
                 entry["state"] = "protected" if file["state"] == "forbidden" else file["state"]
                 continue
+            if file["state"] == "wrong_storage":
+                raise OutputArchiveError("无法验证输出预览的来源")
             if file["state"] != "file":
-                raise OutputArchiveError("无法完整读取作业输出文件")
+                entry["state"] = "unavailable"
+                entry["preview_error"] = str(file["state"])
+                continue
             with file["stream"] as stream:
                 head = stream.read(LIMIT)
                 if file["binary"]:
@@ -223,8 +227,12 @@ async def archive_output_previews(settings, adapter, run_id, child_id, entries, 
                 entry.update(await asyncio.to_thread(save_file, settings, run_id, child_id, file))
         else:
             preview = await read({})
-        if preview["state"] in {"unavailable", "unverified", "wrong_storage"}:
+        if preview["state"] == "wrong_storage":
             raise OutputArchiveError("无法验证输出预览的来源")
+        if preview["state"] in {"unavailable", "unverified"}:
+            entry["state"] = "unavailable"
+            entry["preview_error"] = preview["state"]
+            continue
         if preview["state"] != "text":
             entry["state"] = "protected" if preview["state"] == "forbidden" else preview["state"]
             continue

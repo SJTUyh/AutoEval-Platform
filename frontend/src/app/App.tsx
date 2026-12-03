@@ -1,4 +1,4 @@
-import { apiGetPage } from "../shared/api";
+import { RecentReports, RecentTasks } from "./RecentActivity";
 import { BackendConnection } from "../shared/ui/BackendConnection";
 import { ManagementDrawer } from "../shared/ui/ManagementDrawer";
 import { AppearanceSettings } from "./AppearanceSettings";
@@ -35,7 +35,7 @@ import {
   Sparkles,
   Trophy,
   Users,
-  Zap,
+  Layers,
 } from "lucide-react";
 import { Card } from "../shared/ui/Card";
 import { Badge } from "../shared/ui/Badge";
@@ -67,7 +67,8 @@ const allMenus = [...menus, ...adminMenus];
 export function App() {
   const [initialTarget, setInitialTarget] = useState("");
   const [page, setPage] = useState(location.hash.slice(1) || "console");
-  const [profiles, setProfiles] = useProfiles(page === "config" || page.startsWith("config/"));
+  const [configOwner, setConfigOwner] = useState("all");
+  const [profiles, setProfiles] = useProfiles(page === "config" || page.startsWith("config/"), configOwner === "mine");
   const [executorFilesEnabled, setExecutorFilesEnabled] = useState(false);
   const [workbenchEnabled, setWorkbenchEnabled] = useState(false);
   const [candidateScoresOpen, setCandidateScoresOpen] = useState(false);
@@ -270,7 +271,8 @@ export function App() {
             <Badge>单工作空间</Badge>
           </div>
           <div className="workspace-actions">
-            {user && <UserArea user={user} onLoggedOut={refresh} notify={setToast} />}
+            {/* AiClusterHub 透传身份不展示用户信息芯片，管理员密码登录仍正常展示 */}
+            {user && user.provider !== "aiclusterhub" && <UserArea user={user} onLoggedOut={refresh} notify={setToast} />}
             <AppearanceSettings />
           </div>
         </div>
@@ -301,7 +303,7 @@ export function App() {
           {import.meta.env.DEV && <ManagementDrawer title="标准仓输入与版本"><StandardInputs /></ManagementDrawer>}
         </div>}
         {(page === "config" || (page.startsWith("config/") && !poolPage)) && (
-          <Configurations profiles={profiles} setProfiles={setProfiles} go={go} notify={setToast} />
+          <Configurations profiles={profiles} setProfiles={setProfiles} go={go} notify={setToast} owner={configOwner} onOwnerChange={setConfigOwner} />
         )}
         {evaluationPage && (
           <div className="stack evaluation-tasks">
@@ -355,45 +357,21 @@ export function App() {
   );
 }
 
-type RecentReport = {
-  id: string;
-  remote_model: string;
-  validity: string;
-  created_at: string;
-  analysis_status: string;
-};
-
 function Overview({ go }: { go: (path: string) => void }) {
-  const [reports, setReports] = useState<RecentReport[]>([]);
-  const [message, setMessage] = useState("正在读取最近报告…");
-  useEffect(() => {
-    const controller = new AbortController();
-    apiGetPage<RecentReport[]>("/reports?summary_only=true&limit=3&offset=0", controller.signal)
-      .then((page) => {
-        if (controller.signal.aborted) return;
-        setReports(page.data);
-        setMessage(page.data.length ? "" : "暂无已归档报告。");
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setMessage("最近报告读取失败，请前往报告管理重试。");
-      });
-    return () => controller.abort();
-  }, []);
-
   return (
     <div className="stack overview">
       <section className="overview-hero">
         <div>
-          <span className="overview-eyebrow">AUTOEVAL · GPQA LITE</span>
-          <h2>聚焦真实精度测评，贯通执行与证据。</h2>
+          <span className="overview-eyebrow">AutoEval · 精度测评</span>
+          <h2>多数据集精度测评</h2>
           <p>
-            从已保存的模型服务与配置开始，
+            选择模型、数据集和样本清单，完成环境预检后提交。
             <br />
-            追踪任务状态、case 证据、归档报告与独立分析。
+            在任务中跟踪执行进度，在报告中查看各数据集成绩。
           </p>
           <div className="inline">
             <button className="primary" onClick={() => go("console")}>
-              <Play size={17} />发起测评
+              <Play size={17} />发起精度测评
             </button>
             <button onClick={() => go("reports")}>
               查看测评报告<ChevronRight size={16} />
@@ -401,11 +379,11 @@ function Overview({ go }: { go: (path: string) => void }) {
           </div>
         </div>
         <div className="hero-workflow">
-          <span className="muted">真实测评流程</span>
+          <span className="muted">精度测评流程</span>
           {[
-            { icon: SlidersHorizontal, name: "接入与配置", sub: "已保存服务 · 冻结配置与清单" },
-            { icon: Activity, name: "执行与追踪", sub: "运行状态 · case 执行证据" },
-            { icon: Sparkles, name: "结果与洞察", sub: "归档报告 · 基准对比 · 独立分析" },
+            { icon: SlidersHorizontal, name: "接入与配置", sub: "选择模型服务、执行资源和样本清单" },
+            { icon: Activity, name: "执行与追踪", sub: "查看数据集进度、日志和样本结果" },
+            { icon: Sparkles, name: "报告与对比", sub: "查看归档报告，对照可比基线" },
           ].map((step, index) => (
             <div className="workflow-step" key={step.name}>
               <step.icon size={21} />
@@ -420,14 +398,14 @@ function Overview({ go }: { go: (path: string) => void }) {
       </section>
       <div className="spread">
         <h3>当前执行范围</h3>
-        <Badge>GPQA Lite · 探索测评</Badge>
+        <Badge>精度测评</Badge>
       </div>
       <div className="stats">
         {[
-          { name: "精度测评", value: "GPQA Lite", icon: GraduationCap },
+          { name: "测评范围", value: "多数据集", icon: GraduationCap },
           { name: "任务追踪", value: "状态与证据", icon: ClipboardList },
           { name: "报告查看", value: "归档与分析", icon: FileText },
-          { name: "性能测评", value: "尚未接入", icon: Zap },
+          { name: "执行方式", value: "串行 / 并行", icon: Layers },
         ].map((item) => (
           <Card key={item.name}>
             <div className="stat-icon"><item.icon /></div>
@@ -439,41 +417,17 @@ function Overview({ go }: { go: (path: string) => void }) {
         ))}
       </div>
       <div className="overview-scope">
-        <Card title={<span className="inline"><GraduationCap size={21} />已开放的探索链路</span>}>
-          <Badge>配置 → 任务 → 报告</Badge>
-          <p>当前支持 GPQA 单数据集 Lite、串行、最多 5 个模型请求。每次运行冻结配置、清单与执行参数，探索结果不作为正式 Release 结论。</p>
+        <Card title={<span className="inline"><GraduationCap size={21} />可选数据集与清单</span>}>
+          <Badge>全量 / Lite</Badge>
+          <p>可选择 GPQA、MMMU-Pro、DeepSWE 和 AutomationBench。各数据集可用的全量或 Lite 清单以控制台当前配置为准。</p>
         </Card>
-        <Card title={<span className="inline"><Zap size={21} />尚未开放的能力</span>}>
-          <Badge tone="neutral">明确保留未启用状态</Badge>
-          <p>MMMU-Pro、AutomationBench、正式 Release 和性能测评尚未形成后端执行闭环，页面不提供示例成绩或虚构排名。</p>
+        <Card title={<span className="inline"><ClipboardList size={21} />续跑与样本重试</span>}>
+          <Badge>执行轮次</Badge>
+          <p>任务支持续跑或重试时，可在任务详情预览本轮样本，再确认执行。每轮的日志和报告都可回看。</p>
         </Card>
       </div>
       <div className="overview-lower">
-        <Card
-          title={
-            <div className="spread">
-              <span>最近测评报告</span>
-              <button className="link" onClick={() => go("reports")}>查看全部<ChevronRight size={14} /></button>
-            </div>
-          }
-        >
-          <div data-testid="recent-reports">
-            {reports.map((report) => (
-              <button className="recent-report" key={report.id} onClick={() => go(`report/${report.id}`)}>
-                <div className="report-file"><FileText size={22} /></div>
-                <div>
-                  <b>{report.remote_model}</b>
-                  <small>GPQA Lite · {report.validity} · {new Date(report.created_at).toLocaleString("zh-CN")}</small>
-                </div>
-                <Badge tone={report.analysis_status === "succeeded" ? "green" : report.analysis_status === "failed" ? "orange" : "purple"}>
-                  {report.analysis_status}
-                </Badge>
-                <ChevronRight size={16} />
-              </button>
-            ))}
-            {message && <p role="status" className="empty">{message}</p>}
-          </div>
-        </Card>
+        <RecentReports />
         <Card title="快速入口">
           <div className="quick-grid">
             {menus.filter((menu) => ["config", "tasks", "leaderboard"].includes(menu.id)).map((menu) => (
@@ -488,8 +442,9 @@ function Overview({ go }: { go: (path: string) => void }) {
             ))}
           </div>
         </Card>
+        <RecentTasks />
       </div>
-      <Note><Info size={17} />探索报告不代表全量成绩；只有真实且完整的报告才进入内部可比榜单。未采集的指标保持为空，不使用静态示例补齐。</Note>
+      <Note><Info size={17} />比较成绩时，请核对数据集和样本清单。报告会在基线可比时显示差值。</Note>
     </div>
   );
 }

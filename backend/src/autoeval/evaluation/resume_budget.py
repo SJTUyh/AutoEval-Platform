@@ -36,7 +36,7 @@ async def follow_up_target_blocker(session, settings, frozen):
 
 def round_budget_snapshot(frozen, operation, accepted_at):
     """Give an explicitly confirmed unmetered Case retry its own execution window."""
-    if operation != "case_retry" or not budget_ignored(frozen):
+    if operation not in {"case_retry", "job_retry"} or not budget_ignored(frozen):
         return frozen
     deadline = accepted_at + timedelta(hours=24)
     return {

@@ -1,3 +1,4 @@
+import { formatAccuracy } from "../../shared/format";
 import { validityLabels } from "../../shared/status";
 import { ListPagination } from "../../shared/ui/ListPagination";
 import { useEffect, useRef, useState } from "react";
@@ -61,7 +62,7 @@ function CatalogRow({ row, busy, open, review }: {
         <span>成功 <span className="report-metric">{summary.successful_samples}/{summary.expected_samples}</span></span>
         <small>执行 {summary.executed_attempts} 次 · 失败 {summary.failed_samples} · 缺测 {summary.missing_samples}</small>
       </>}</td>
-      <td className="report-accuracy">{accuracy == null ? "—" : <span className="report-metric">{accuracy}%</span>}
+      <td className="report-accuracy">{accuracy == null ? "—" : <span className="report-metric">{formatAccuracy(accuracy)}</span>}
         {accuracy != null && nativeSummary && <small>AISBench 原生总分</small>}
         {accuracy != null && !performance && !nativeSummary && scoredSubset && <small>仅成功样本</small>}
       </td>
@@ -76,7 +77,9 @@ function CatalogRow({ row, busy, open, review }: {
         </span>
         {row.reviewed_at && <small>{new Date(row.reviewed_at).toLocaleString("zh-CN")}</small>}
       </td>
+      <td>{row.created_by_name || "—"}</td>
       <td><time dateTime={row.created_at}>{new Date(row.created_at).toLocaleString("zh-CN")}</time></td>
+      <td><time dateTime={row.updated_at}>{new Date(row.updated_at).toLocaleString("zh-CN")}</time></td>
       <td>
         <div className="report-actions">
           <button className="run-report-action" onClick={() => open(row.id)}>查看报告</button>
@@ -107,6 +110,7 @@ function CatalogRow({ row, busy, open, review }: {
 export function RealReports({ reportId, open }: { reportId?: string; open: (id: string) => void }) {
   const [query, setQuery] = useState("");
   const [model, setModel] = useState("");
+  const [owner, setOwner] = useState("all");
   const [taskType, setTaskType] = useState("");
   const [analysis, setAnalysis] = useState("");
   const [rows, setRows] = useState<Report[]>([]);
@@ -132,6 +136,7 @@ export function RealReports({ reportId, open }: { reportId?: string; open: (id: 
     if (model) params.set("model", model);
     if (analysis) params.set("analysis_status", analysis);
     if (query) params.set("query", query);
+    if (owner === "mine") params.set("mine", "true");
     const path = `/reports?${params}`;
     if (loadedQuery.current !== path) {
       setRows([]);
@@ -160,7 +165,7 @@ export function RealReports({ reportId, open }: { reportId?: string; open: (id: 
       }
     });
     return () => controller.abort();
-  }, [refresh, reportId, taskType, model, analysis, query, offset, pageSize]);
+  }, [refresh, reportId, taskType, model, analysis, query, owner, offset, pageSize]);
 
 
   if (reportId) {
@@ -193,11 +198,16 @@ export function RealReports({ reportId, open }: { reportId?: string; open: (id: 
     <div className="stack report-catalog" data-testid="real-report-catalog">
       <section className="card table-card">
         <div className="report-toolbar" role="region" aria-label="报告筛选">
-          <h2>{query || taskType || model || analysis ? "筛选结果" : "全部报告"} <span className="badge">{total ?? "…"}</span></h2>
+          <h2>{query || taskType || model || analysis || owner === "mine" ? "筛选结果" : "全部报告"} <span className="badge">{total ?? "…"}</span></h2>
           <label className="report-search">
             <Search size={15} aria-hidden="true" />
             <input aria-label="搜索报告或任务" placeholder="搜索报告或任务" value={query}
               onChange={event => { setOffset(0); setQuery(event.target.value); }} />
+          </label>
+          <label className="select-field"><span>创建人</span>
+            <select aria-label="报告创建人筛选" value={owner} onChange={event => { setOffset(0); setOwner(event.target.value); }}>
+              <option value="all">所有人</option><option value="mine">只看我</option>
+            </select>
           </label>
           <label className="select-field"><span>任务类型</span>
             <select value={taskType} onChange={event => { setOffset(0); setTaskType(event.target.value); }}>
@@ -224,7 +234,7 @@ export function RealReports({ reportId, open }: { reportId?: string; open: (id: 
             <thead>
               <tr>
                 <th>报告 / 任务</th><th>模型 / 数据集</th><th>结果覆盖</th><th className="report-accuracy">准确率</th>
-                <th>报告 / 分析状态</th><th>有效历史</th><th>生成时间</th><th>操作</th>
+                <th>报告 / 分析状态</th><th>有效历史</th><th>创建人</th><th>创建时间</th><th>更新时间</th><th>操作</th>
               </tr>
             </thead>
             <tbody>

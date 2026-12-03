@@ -27,19 +27,23 @@ from autoeval_runtime import native_predictions, planning_runtime
         ("automationbench", "mini-swe-agent", None, "https://model.example/v1", False),
     ],
 )
+@pytest.mark.parametrize("revision", planning_runtime.EXECUTION_ADAPTORS)
 @pytest.mark.skipif(
     not hasattr(os, "fwalk"),
     reason="harbor_details indexes the output tree with POSIX fwalk/dir_fd",
 )
 def test_harbor_adaptor_receives_model_and_offline_env(
-    tmp_path, monkeypatch, dataset, agent, import_path, endpoint, offline
+    tmp_path, monkeypatch, dataset, agent, import_path, endpoint, offline, revision
 ):
     names = ["deepseek-flash", "openai/custom", "anthropic/claude"]
+    inline = {"agent": {"step_limit": 500}, "model": {"model_kwargs": {"top_p": 1.0}}}
+    config_files = []
     params = {
         "dataset_abbr": dataset,
         "agent_name": agent,
         "ais_bench_root": str(tmp_path),
         "model_names": names,
+        "agent_kwargs": {"config": inline, "runtime_constraints": "deepseek-v4.1-flash+deepswe"},
         "agent_env": {"EXISTING": "value"},
         "n_concurrent_trials": 24,
         "llm_kwargs": {"max_tokens": 384000},
@@ -55,13 +59,27 @@ def test_harbor_adaptor_receives_model_and_offline_env(
     monkeypatch.delenv("LITELLM_LOCAL_MODEL_COST_MAP", raising=False)
     monkeypatch.setattr(planning_runtime, "verify_tool", lambda _: None)
     monkeypatch.setattr(
-        planning_runtime, "installed_revision", lambda _: planning_runtime.ADAPTOR_REVISION
+        planning_runtime, "installed_revision", lambda _: revision
     )
     monkeypatch.setattr(planning_runtime, "scope_harbor_compose", lambda *_: None)
 
     def launch(command, *, env, **kwargs):
         assert command[:2] == ["autoeval-adaptor", "--config"]
         actual = json.loads(Path(command[2]).read_text())["params"]
+        kwargs = actual["agent_kwargs"]
+        if (
+            revision == planning_runtime.DEEPSWE_ADAPTOR
+            and dataset == "harbor_deepswe-v1.1"
+            and agent == "mini-swe-agent"
+            and not import_path
+        ):
+            path = Path(kwargs["config_file"])
+            assert path.parent == tmp_path and path.stat().st_mode & 0o077 == 0
+            assert json.loads(path.read_text()) == inline and kwargs["config"] is None
+            assert kwargs["runtime_constraints"] == params["agent_kwargs"]["runtime_constraints"]
+            config_files.append(path)
+        else:
+            assert kwargs == params["agent_kwargs"]
         expected_names = ["openai/deepseek-flash", *names[1:]] if offline else names
         assert actual["model_names"] == expected_names
         assert actual.get("api_base") == endpoint
@@ -84,11 +102,12 @@ def test_harbor_adaptor_receives_model_and_offline_env(
             "credential": "runtime-only",
             "tool": {},
             "compilation": {
-                "adaptor_revision": planning_runtime.ADAPTOR_REVISION,
+                "adaptor_revision": revision,
                 "config": config,
             },
         },
     )
     assert result["tool_exit_code"] == 0
     assert config == frozen
+    assert not any(path.exists() for path in config_files)
     assert not (tmp_path / "private-config.json").exists()
