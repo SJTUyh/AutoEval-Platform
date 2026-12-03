@@ -95,6 +95,7 @@ export const reportValidity = (value: string): StatusView => {
   if (value === "complete") return { label: REPORT_VALIDITY[value], tone: "success" };
   if (value === "partial") return { label: REPORT_VALIDITY[value], tone: "warning" };
   if (value === "failed") return { label: REPORT_VALIDITY[value], tone: "error" };
+  if (value === "invalid" || value === "failed_summary") return { label: validityLabels[value], tone: "error" };
   return { label: value, tone: "neutral" };
 };
 
