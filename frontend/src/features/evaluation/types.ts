@@ -90,6 +90,7 @@ export type DatasetResult = {
 
 export type RunDetail = Pick<Run, "id" | "state" | "created_at"> & {
   follow_up_enabled?: boolean;
+  job_retry_enabled?: boolean;
   current_round?: number;
   job_environments?: JobEnvironment[];
   datasets?: DatasetResult[];

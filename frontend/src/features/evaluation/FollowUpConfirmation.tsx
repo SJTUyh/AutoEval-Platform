@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { apiGet, apiPost } from "../../shared/api";
+import { ApiError, apiGet, apiPost } from "../../shared/api";
 import type { components } from "../../shared/types/api";
 
 export type CaseTarget = Pick<components["schemas"]["CaseRetryConfirmation"], "dataset_key" | "sample_id">;
@@ -9,6 +9,9 @@ const reasons: Record<string, string> = {
   previous_dispatch_unknown: "旧作业已结束，但无法确认此前是否调用过模型。本次重试可能产生重复费用。",
   using_current_template: "本轮将使用该资源当前的执行配置，历史轮次保留原配置。",
   resource_changed: "当前执行资源与原任务冻结的配置不一致。",
+  image_unavailable: "无法在原资源上核验冻结镜像。",
+  input_archive_unavailable: "无法核验来源作业归档，请检查证据存储。",
+  frozen_inputs_missing: "来源作业的冻结输入缺失或与原始清单不符。",
   source_active: "当前轮次还在执行",
   source_not_cancelled: "原任务尚未确认取消",
   cleanup_pending: "原作业资源尚未全部释放",
@@ -20,9 +23,10 @@ const reasons: Record<string, string> = {
 };
 
 export function FollowUpConfirmation({
-  runId, target, cases, onClose, onAccepted,
+  runId, target, cases, jobId, onClose, onAccepted,
 }: {
   runId: string;
+  jobId?: string;
   target?: CaseTarget;
   cases?: CaseTarget[];
   onClose: () => void;
@@ -35,7 +39,7 @@ export function FollowUpConfirmation({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const base = `/evaluation-tasks/${encodeURIComponent(runId)}`;
-  const action = cases ? "batch-case-retry" : target ? "case-retry" : "resume";
+  const action = jobId ? `jobs/${encodeURIComponent(jobId)}/retry` : cases ? "batch-case-retry" : target ? "case-retry" : "resume";
   const query = target ? `?${new URLSearchParams(target)}` : "";
 
   useEffect(() => { dialog.current?.showModal(); }, []);
@@ -47,7 +51,10 @@ export function FollowUpConfirmation({
       : apiGet<Preview>(path, controller.signal);
     request
       .then(setPreview)
-      .catch(() => { if (!controller.signal.aborted) setError("无法取得执行预览。"); });
+      .catch(error => {
+        if (!controller.signal.aborted) setError(error instanceof ApiError && error.message === "Frozen snapshot unavailable"
+          ? reasons.frozen_inputs_missing : "无法取得执行预览。请关闭后重试。");
+      });
     return () => controller.abort();
   }, [base, action, query, cases]);
 
@@ -70,7 +77,7 @@ export function FollowUpConfirmation({
   }
 
   const lost = preview?.samples.filter(sample => sample.category === "evidence_lost") ?? [];
-  const title = cases ? "批量重试" : target ? "重试此 Case" : "续跑测评";
+  const title = jobId ? "按此作业重试" : cases ? "批量重试" : target ? "重试此 Case" : "续跑测评";
   return <dialog ref={dialog} aria-label={title} className="follow-up-dialog" onCancel={event => {
     event.preventDefault();
     if (!busy) onClose();
@@ -81,10 +88,11 @@ export function FollowUpConfirmation({
     </details>}
     {target && <p>{target.dataset_key} · {target.sample_id}</p>}
     {preview && <>
+      {preview.job && <p>第 {preview.job.job_round} 轮 · {preview.job.dataset} · 作业 {jobId} · 工具版本 {preview.job.tool_revision}。承接第 {preview.source_round} 轮报告。{preview.job.metered ? "本次用量计入原任务测评预算" : "本次沿用原任务设置，未启用平台预算上限"}。</p>}
       {preview.blockers.length ? <p role="status">当前无法{title}。</p> :
-        <p>将重新执行 {preview.sample_count} 个样本。{(target || cases) && "新报告将采用本轮结果，历史尝试仍可查看。"}</p>}
+        <p>{jobId && !preview.sample_count ? "将按原配置重新执行整次负载。" : `将重新执行 ${preview.sample_count} 个样本。`}{(target || cases || jobId) && "新报告将采用本轮结果，历史尝试仍可查看。"}</p>}
       {preview.warnings?.map(reason => <p key={reason}>{reasons[reason] ?? reason}</p>)}
-      {!target && !cases && <p>可复用 {preview.samples.filter(sample => sample.category === "reusable").length} 个样本。</p>}
+      {!target && !cases && !jobId && <p>可复用 {preview.samples.filter(sample => sample.category === "reusable").length} 个样本。</p>}
       {!!lost.length && <details><summary>{lost.length} 个样本的归档证据已丢失</summary>
         <ul>{lost.map(sample => <li key={JSON.stringify([sample.dataset_key, sample.sample_id])}>{sample.dataset_key} · {sample.sample_id}</li>)}</ul>
       </details>}

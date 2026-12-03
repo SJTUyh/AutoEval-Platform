@@ -247,6 +247,32 @@ def browse(root, request):
     return browse_job(root, request)
 
 
+def historical_outputs(request):
+    """Expose file inventory when the original redaction fingerprint is missing."""
+    path = Path(request["output_mount"])
+    if path.name != request["job"] or path.parent.parent != Path("/data/autoeval/outputs") or path.resolve() != path:
+        return {"state": "wrong_storage"}
+    if request["view"] != "outputs":
+        return {"state": "partial"}
+    entries = []
+    offset = request.get("offset", 0)
+    seen = 0
+    def fail(error):
+        raise error
+    for _, dirs, files, parent in os.fwalk(path, follow_symlinks=False, onerror=fail):
+        dirs.sort()
+        for name in sorted(files):
+            meta = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            seen += 1
+            if seen <= offset:
+                continue
+            if len(entries) == 100:
+                return {"state": "directory", "entries": entries, "more": True, "partial": True}
+            entries.append({"name": f"历史输出文件 {seen}", "directory": False, "metadata_only": True,
+                            "size": meta.st_size, "mtime": meta.st_mtime})
+    return {"state": "directory", "entries": entries, "more": False, "partial": True}
+
+
 def browse_job(root, request):
     # The caller has verified either the storage marker or the isolated container identity.
     if Path(root).resolve() != Path(root):
@@ -263,10 +289,14 @@ def browse_job(root, request):
             stack.callback(os.close, fd)
             return fd
 
+        if request.get("retained_host") and not Path(root).is_dir():
+            return historical_outputs(request)
         parent = opened(root, directory=True)
         try:
             job = opened(key, parent, directory=True)
         except FileNotFoundError:
+            if request.get("retained_host"):
+                return historical_outputs(request)
             return {
                 "state": "removed" if (Path(root) / (".submitted-" + key)).is_file() else "pending"
             }
@@ -275,6 +305,8 @@ def browse_job(root, request):
             if not 1 <= fingerprint["length"] <= 4 * 65536:
                 return {"state": "protected"}
         except FileNotFoundError:
+            if request.get("retained_host"):
+                return historical_outputs(request)
             return {"state": "pending" if "store" in request else "unverified"}
         output_mount = request.get("output_mount")
         if output_mount and ("store" in request or Path(output_mount).name != key
@@ -321,6 +353,9 @@ def browse_job(root, request):
                             "mtime": meta.st_mtime,
                         }
                     )
+            if not parts and output_mount and not any(e["name"] == "output" for e in entries):
+                entries.append({"name": "output", "directory": True, "size": 0,
+                                "mtime": os.fstat(opened(output_mount, directory=True)).st_mtime})
             entries.sort(key=lambda e: (not e["directory"], e["name"]))
             start = request.get("offset", 0)
             return {

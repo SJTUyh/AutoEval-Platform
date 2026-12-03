@@ -200,7 +200,7 @@ async def create_run(session, settings, body, execution_plan_id, key):
     for index, item in enumerate(inputs["tasks"], 1):
         child_id = uuid.uuid4()
         session.add(
-            DatasetExecution(id=child_id, run_id=run.id, task_id=item["task_id"], payload=item)
+            DatasetExecution(id=child_id, run_id=run.id, task_id=item["task_id"], payload=item, launch_sha256=digest(item))
         )
         session.add(
             MonitorBinding(

@@ -38,7 +38,7 @@ async def finish_round(sessions, settings, run_id, round_id, frozen, children, c
         )
         by_id = {str(record.id): record for record in records}
         selected = defaultdict(list)
-        if current.operation == "case_retry":
+        if current.operation in {"case_retry", "job_retry"}:
             await inherit_untouched(session, settings, run_id, records, by_id, selected)
         else:
             for row in current.selection["samples"]:
@@ -49,7 +49,7 @@ async def finish_round(sessions, settings, run_id, round_id, frozen, children, c
 
         collection_keys = set()
         for child in children:
-            if current.operation == "case_retry":
+            if current.operation in {"case_retry", "job_retry"}:
                 for sample in child.payload["samples"]:
                     selected.pop((child.payload["dataset"], sample["sample_id"]), None)
             collection_keys.add(f"round-shard:{child.id}")
@@ -65,7 +65,7 @@ async def finish_round(sessions, settings, run_id, round_id, frozen, children, c
         )
         complete = report_body["validity"] == "complete"
         round_complete = complete
-        if current.operation == "case_retry":
+        if current.operation in {"case_retry", "job_retry"}:
             round_complete = bool(children) and all(
                 child.state == "succeeded" and (child.summary or {}).get("validity") == "complete"
                 for child in children
@@ -76,7 +76,7 @@ async def finish_round(sessions, settings, run_id, round_id, frozen, children, c
             current.cancelled_at = datetime.now(UTC)
         task_state = "cancelled" if cancelled else "completed" if complete else "failed"
         if (
-            current.operation == "case_retry"
+            current.operation in {"case_retry", "job_retry"}
             and not complete
             and current.selection.get("source_state") == "cancelled"
         ):

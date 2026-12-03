@@ -134,7 +134,16 @@ class FollowUpSample(BaseModel):
     attempt_ids: tuple[str, ...]
 
 
+class ReplayJob(BaseModel):
+    job_round: int
+    dataset: str
+    tool_revision: str
+    payload_sha256: str
+    metered: bool
+
+
 class FollowUpPreview(BaseModel):
+    job: ReplayJob | None = None
     source_round: int
     operation: str
     target: dict[str, str]
@@ -164,6 +173,17 @@ async def follow_up_preview(run_id, request, operation, target):
         run = await session.get(EvaluationRun, run_id)
         scope = await preview_scope(session, request.app.state.settings, run, operation, target)
     return envelope({**scope.selection, "scope_sha256": scope.scope_sha256}, request)
+
+
+@router.get("/{run_id}/jobs/{job_id}/retry-preview", response_model=Envelope[FollowUpPreview])
+async def job_retry_preview(run_id: uuid.UUID, job_id: uuid.UUID, request: Request):
+    return await follow_up_preview(run_id, request, "job_retry", {"job_id": str(job_id)})
+
+
+@router.post("/{run_id}/jobs/{job_id}/retry", status_code=202, response_model=Envelope[FollowUpAccepted])
+async def retry_job(run_id: uuid.UUID, job_id: uuid.UUID, request: Request,
+                    body: FollowUpConfirmation, idempotency_key: str = Header(min_length=1, max_length=256)):
+    return await confirm_follow_up(run_id, request, body, idempotency_key, "job_retry", {"job_id": str(job_id)})
 
 
 @router.get("/{run_id}/resume-preview", response_model=Envelope[FollowUpPreview])
@@ -393,11 +413,17 @@ class TaskEnvironmentFields(BaseModel):
     job_environments: list[JobEnvironmentView] = Field(default_factory=list)
 
 
+class TaskDetailView(TaskEnvironmentFields):
+    job_retry_enabled: bool = False
+
+
 class TaskRoundsView(BaseModel):
     rounds: list[TaskEnvironmentFields]
 
 
-@router.get("/{run_id}", response_model=Envelope[TaskEnvironmentFields], response_model_exclude_unset=True)
+@router.get(
+    "/{run_id}", response_model=Envelope[TaskDetailView], response_model_exclude_unset=True
+)
 async def task_detail(run_id: uuid.UUID, request: Request):
     sessions = request.app.state.sessions
     async with sessions() as session:
@@ -410,9 +436,12 @@ async def task_detail(run_id: uuid.UUID, request: Request):
         data["follow_up_enabled"] = getattr(
             request.app.state.settings, "evaluation_follow_up_enabled", False
         )
+        data["job_retry_enabled"] = data["follow_up_enabled"]
         extra = await planned_run_detail(sessions, run_id)
         data.update(
-            datasets=extra["datasets"], estimate=extra["estimate"], dataset_report=extra["report"],
+            datasets=extra["datasets"],
+            estimate=extra["estimate"],
+            dataset_report=extra["report"],
             job_environments=extra["job_environments"],
         )
         async with sessions() as session:
@@ -420,6 +449,13 @@ async def task_detail(run_id: uuid.UUID, request: Request):
             tasks = frozen.canonical_body.get("inputs", {}).get("tasks", [])
             if frozen.canonical_body.get("task_type") == "performance":
                 data["follow_up_enabled"] = False
+                current = await session.scalar(select(ExecutionRound).where(
+                    ExecutionRound.run_id == run_id).order_by(ExecutionRound.number.desc()).limit(1))
+                data["current_round"] = current.number if current else 1
+                if current:
+                    shards = await session.scalars(select(ExecutionShard).where(
+                        ExecutionShard.round_id == current.id).order_by(ExecutionShard.position))
+                    data["datasets"] = [child_view(shard) for shard in shards]
             else:
                 await project_follow_up_detail(session, run_id, data, tasks)
             data["snapshot"]["dataset_configurations"] = [

@@ -895,6 +895,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/jobs/{job_id}/retry-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Job Retry Preview */
+        get: operations["job_retry_preview_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__retry_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/jobs/{job_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Retry Job */
+        post: operations["retry_job_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/autoeval/v1/evaluation-tasks/{run_id}/resume-preview": {
         parameters: {
             query?: never;
@@ -2225,6 +2259,7 @@ export interface components {
         };
         /** BatchCasePreview */
         BatchCasePreview: {
+            job?: components["schemas"]["ReplayJob"] | null;
             /** Source Round */
             source_round: number;
             /** Operation */
@@ -2861,9 +2896,9 @@ export interface components {
             /** Request Id */
             request_id: string;
         };
-        /** Envelope[TaskEnvironmentFields] */
-        Envelope_TaskEnvironmentFields_: {
-            data: components["schemas"]["TaskEnvironmentFields"];
+        /** Envelope[TaskDetailView] */
+        Envelope_TaskDetailView_: {
+            data: components["schemas"]["TaskDetailView"];
             /** Request Id */
             request_id: string;
         };
@@ -2999,6 +3034,11 @@ export interface components {
              * @constant
              */
             state: "directory";
+            /**
+             * Partial
+             * @default false
+             */
+            partial: boolean;
             /** Archived */
             archived?: boolean | null;
             /** Entries */
@@ -3028,7 +3068,7 @@ export interface components {
              * State
              * @enum {string}
              */
-            state: "binary" | "pending" | "removed" | "missing_file" | "not_archived" | "unverified" | "unavailable" | "wrong_storage" | "protected";
+            state: "binary" | "pending" | "removed" | "partial" | "missing_file" | "unverified" | "unavailable" | "wrong_storage" | "protected";
             /** Size */
             size?: number | null;
         };
@@ -3103,6 +3143,7 @@ export interface components {
         };
         /** FollowUpPreview */
         FollowUpPreview: {
+            job?: components["schemas"]["ReplayJob"] | null;
             /** Source Round */
             source_round: number;
             /** Operation */
@@ -3681,6 +3722,19 @@ export interface components {
             /** Last Passed At */
             last_passed_at: string | null;
         };
+        /** ReplayJob */
+        ReplayJob: {
+            /** Job Round */
+            job_round: number;
+            /** Dataset */
+            dataset: string;
+            /** Tool Revision */
+            tool_revision: string;
+            /** Payload Sha256 */
+            payload_sha256: string;
+            /** Metered */
+            metered: boolean;
+        };
         /** ReportFilters */
         ReportFilters: {
             /** Models */
@@ -4011,6 +4065,18 @@ export interface components {
             remote_model: string;
             /** Credential Ref */
             credential_ref?: string | null;
+        };
+        /** TaskDetailView */
+        TaskDetailView: {
+            /** Job Environments */
+            job_environments?: components["schemas"]["JobEnvironmentView"][];
+            /**
+             * Job Retry Enabled
+             * @default false
+             */
+            job_retry_enabled: boolean;
+        } & {
+            [key: string]: unknown;
         };
         /** TaskEnvironmentFields */
         TaskEnvironmentFields: {
@@ -5966,6 +6032,76 @@ export interface operations {
             };
         };
     };
+    job_retry_preview_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__retry_preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_FollowUpPreview_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    retry_job_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__retry_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "idempotency-key": string;
+            };
+            path: {
+                run_id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FollowUpConfirmation"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_FollowUpAccepted_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     resume_preview_api_autoeval_v1_evaluation_tasks__run_id__resume_preview_get: {
         parameters: {
             query?: never;
@@ -6265,7 +6401,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Envelope_TaskEnvironmentFields_"];
+                    "application/json": components["schemas"]["Envelope_TaskDetailView_"];
                 };
             };
             /** @description Validation Error */
