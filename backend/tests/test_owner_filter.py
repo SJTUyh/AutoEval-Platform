@@ -3,6 +3,7 @@
 import asyncio
 import os
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import asyncpg
@@ -38,6 +39,15 @@ def test_owner_identity_uses_stable_user_id_and_login_for_display():
     assert owner_login("gitcode:alice") == "alice"
     assert owner_login("local-operator") == "local-operator"
     assert owner_login(None) == ""
+    assert owner_login("aiclusterhub:user-1:团队:甲") == "团队:甲"
+    hub = replace(principal, provider="aiclusterhub", login="local-operator")
+    hub_sql = str(
+        owner_condition(TestConfigVersion.created_by, hub).compile(
+            compile_kwargs={"literal_binds": True}
+        )
+    )
+    assert "aiclusterhub:user-1:" in hub_sql
+    assert "local-operator" not in hub_sql
 
     compiled = str(
         owner_condition(TestConfigVersion.created_by, principal).compile(

@@ -128,7 +128,7 @@ def _set_session_cookie(response: Response, session_id: uuid_lib.UUID, settings:
 @router.post("/password", response_model=AuthResponse[CurrentUserView])
 async def password_login(request: Request, response: Response, body: PasswordLogin):
     settings: Settings = request.app.state.settings
-    if settings.auth_mode != "oauth":
+    if settings.auth_mode == "local":
         raise HTTPException(409, "当前为本地免登录模式")
     denied = HTTPException(401, "用户名或密码错误，或账号暂不可用")
     try:
