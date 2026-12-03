@@ -187,7 +187,10 @@ AutoEval 的行为：
 
 ```bash
 BASE=http://127.0.0.1:8000/api/autoeval/v1
-TOKEN=<AE_AICLUSTERHUB_TOKEN>
+# 使用已在当前 shell 设置的接入密钥及专用验收账号的真实平台 ID、UTF-8 姓名。
+# 首次验证会创建普通账号，后续请求会同步姓名。
+TOKEN=${AE_AICLUSTERHUB_TOKEN:?请设置接入密钥}
+: "${HUB_TEST_USER_ID:?请设置专用验收账号的平台 ID}" "${HUB_TEST_USER_NAME:?请设置专用验收账号的姓名}"
 
 # 1) 健康检查
 curl -s http://127.0.0.1:8000/health/ready        # 期望 200，checks 均为 ready
@@ -197,16 +200,16 @@ curl -s -o /dev/null -w '%{http_code}\n' $BASE/auth/me
 
 # 3) 携带身份 -> 200，provider=aiclusterhub，role=regular
 curl -s -H "X-AE-Auth-Token: $TOKEN" \
-     -H "X-AE-User-Id: 1001" -H "X-AE-User-Name: alice" \
+     -H "X-AE-User-Id: $HUB_TEST_USER_ID" -H "X-AE-User-Name: $HUB_TEST_USER_NAME" \
      $BASE/auth/me
 
 # 4) token 错误 -> 401
 curl -s -o /dev/null -w '%{http_code}\n' \
-     -H "X-AE-Auth-Token: wrong" -H "X-AE-User-Id: 1001" $BASE/auth/me
+     -H "X-AE-Auth-Token: wrong" -H "X-AE-User-Id: $HUB_TEST_USER_ID" $BASE/auth/me
 
 # 5) 业务接口可用（200）
 curl -s -o /dev/null -w '%{http_code}\n' \
-     -H "X-AE-Auth-Token: $TOKEN" -H "X-AE-User-Id: 1001" \
+     -H "X-AE-Auth-Token: $TOKEN" -H "X-AE-User-Id: $HUB_TEST_USER_ID" \
      "$BASE/evaluation-tasks?limit=5"
 ```
 
@@ -225,26 +228,11 @@ curl -s -b /tmp/ae-cookie.txt -o /dev/null -w '%{http_code}\n' $BASE/admin/users
 - 管理员登录 200，`/admin/users`、`/admin/config` 200。
 - 浏览器打开原生入口：登录后右上角显示管理员芯片，用户管理页可打开并显示用户列表。
 
-## 8. 兼容性与回滚
+## 8. 切回原生登录
 
-- `local`、`oauth` 两种模式的行为不变；切换模式只需修改 `AE_AUTH_MODE` 并重启 API。
-- 回滚到常规登录：
+生产环境先确认原生入口有可登录的超级管理员，并核对 OAuth 模式的提供方、回调及 HTTPS 配置。将部署配置中的 `AE_AUTH_MODE` 切回 `oauth`，重启 API，再用原生管理员登录并打开用户管理页。开发环境可按原配置切回 `local`。
 
-```bash
-AE_AUTH_MODE=oauth
-# 或
-AE_AUTH_MODE=local
-```
-
-- 已自动创建的 `provider=aiclusterhub` 用户可保留；如需清理后再回退迁移：
-
-```sql
-DELETE FROM platform_user WHERE provider = 'aiclusterhub';
-```
-
-```bash
-uv run alembic downgrade 0050_report_execution_round
-```
+切换认证模式只涉及配置。保留当前数据库迁移版本、已登记的接入用户、作业重试记录和预检历史。
 
 ## 9. 故障排查
 
