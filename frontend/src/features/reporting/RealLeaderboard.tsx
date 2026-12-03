@@ -1,3 +1,4 @@
+import { formatScore } from "../../shared/format";
 import { TableWrap } from "../../shared/ui/TableWrap";
 import { useEffect, useState } from "react";
 import { apiGet } from "../../shared/api";
@@ -99,7 +100,7 @@ export function RealLeaderboard({ open }: { open: (id: string) => void }) {
                       <td><b>{entry.remote_model}</b><small>run_id：{entry.run_id}</small></td>
                       <td>
                         <div className="inline score">
-                          <b>{entry.value}{group.unit}</b>
+                          <b>{formatScore(entry.value)}{group.unit}</b>
                           <progress max="100" value={entry.value} />
                         </div>
                       </td>

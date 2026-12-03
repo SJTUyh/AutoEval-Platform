@@ -1,3 +1,4 @@
+import { formatAccuracy } from "../../shared/format";
 import { BarChart3 } from "lucide-react";
 import { ReportHint } from "./ReportHint";
 import type { Report } from "./ReportView";
@@ -35,14 +36,14 @@ export function ReportCharts({ report, datasets }: { report: Report; datasets: D
   return <section className="report-charts dataset-axis-layout" aria-label="测评成绩">
     {single ? <section className="report-score-strip">
       <div><span>数据集</span><strong>{single.dataset.display_name || single.dataset.dataset_key}</strong></div>
-      <div><span>准确率 {scoreHelp}</span><strong>{single.measured == null ? "—" : single.measured + "%"}</strong></div>
+      <div><span>准确率 {scoreHelp}</span><strong>{formatAccuracy(single.measured)}</strong></div>
       <div><span>成功 / 清单样本</span><strong>{single.dataset.summary.successful_samples ?? "—"} / {single.dataset.summary.expected_samples ?? "—"}</strong></div>
       <div><span>范围 {scopeHelp}</span><strong>{single.scope || "未知"}</strong></div>
       <div><span>证据 {evidenceHelp}</span><strong>{evidence(single.dataset)}</strong></div>
     </section> : groups.length > 0 && <div className="table-wrap report-score-table">
       <table aria-label="各数据集成绩"><thead><tr><th>数据集</th><th>准确率 {scoreHelp}</th><th>成功 / 清单样本</th><th>范围 {scopeHelp}</th><th>证据 {evidenceHelp}</th></tr></thead>
         <tbody>{groups.map(({dataset, measured, scope}) => <tr key={dataset.dataset_key}>
-          <td>{dataset.display_name || dataset.dataset_key}</td><td>{measured == null ? "—" : measured + "%"}</td>
+          <td>{dataset.display_name || dataset.dataset_key}</td><td>{formatAccuracy(measured)}</td>
           <td>{dataset.summary.successful_samples ?? "—"} / {dataset.summary.expected_samples ?? "—"}</td>
           <td>{scope || "未知"}</td><td>{evidence(dataset)}</td>
         </tr>)}</tbody>
@@ -58,9 +59,9 @@ export function ReportCharts({ report, datasets }: { report: Report; datasets: D
           {groups.map(({dataset, measured, reference, scope}) => <div className="axis-group" key={dataset.dataset_key}>
             <div className="axis-bars">{([["本次测评",measured],["基线",reference]] as const).map(([label,n]) =>
               n === null ? (label === "本次测评" && <small key={label}>缺测</small>) :
-              <div key={label} role="meter" aria-label={dataset.dataset_key+" "+label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={n}
+              <div key={label} role="meter" aria-label={dataset.dataset_key+" "+label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={n} aria-valuetext={formatAccuracy(n)}
                 title={reference !== null && measured !== null ? "较基线 "+formatDelta(measured, reference)+" 个百分点" : label}
-                className={"axis-bar "+(label === "基线" ? "reference" : "")} style={{height:n+"%"}}><b>{Number(n.toFixed(2))}%</b></div>)}</div>
+                className={"axis-bar "+(label === "基线" ? "reference" : "")} style={{height:n+"%"}}><b>{formatAccuracy(n)}</b></div>)}</div>
             <strong>{dataset.display_name || dataset.dataset_key}</strong>{scopes.size > 1 && <small>{scope}</small>}
           </div>)}
         </div></div>

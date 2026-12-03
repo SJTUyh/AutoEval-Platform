@@ -1,6 +1,6 @@
 import { ReportHint } from "./ReportHint";
 import type { components } from "../../shared/types/api";
-import { formatDuration } from "../../shared/format";
+import { formatDuration, formatScore } from "../../shared/format";
 import { TableWrap } from "../../shared/ui/TableWrap";
 import { PageNumbers } from "../../shared/ui/PageNumbers";
 import { createPortal } from "react-dom";
@@ -58,7 +58,7 @@ const traceLabels: Record<string, string> = {
   pending: "等待导入", failed: "导入失败", missing: "缺少轨迹", disabled: "Langfuse 未配置",
   unsupported: "暂不支持", imported: "已导入",
 };
-const caseScore = (metadata?: ToolMetadata | null) => typeof metadata?.score === "number" && Number.isFinite(metadata.score) ? String(metadata.score) : "未提供评分";
+const caseScore = (metadata?: ToolMetadata | null) => typeof metadata?.score === "number" && Number.isFinite(metadata.score) ? formatScore(metadata.score) : "未提供评分";
 
 function attemptDuration(seconds: number | null | undefined, taskView: boolean, missing: string) {
   if (seconds == null) return missing;

@@ -631,7 +631,7 @@ async def archive_terminal_child(
                 )
     round_id = getattr(child, "round_id", None)
     result = await adapter.collect(job)
-    collected = result.get("result") or {}
+    collected = dict(result.get("result") or {})
     config = child.payload.get("compilation", {}).get("config", {})
     if config.get("subcommand") in {"agentx", "llm_perf"} and config.get("params", {}).get("kind") in {"agentx", "inference"}:
         from autoeval.reporting.performance import archive_performance
@@ -642,7 +642,10 @@ async def archive_terminal_child(
         )
     if state == "succeeded" and collected.get("unified_result") is None:
         raise ValueError("Successful job has no unified result")
-    if any(collected.get(key) for key in ("native_files", "harbor_native_trials", "harbor_details", "job_outputs")):
+    # Read optional previews after committing the original scores. A lost runner
+    # during a large log download must not strand already-collected case evidence.
+    outputs = collected.pop("job_outputs", None)
+    if any(collected.get(key) for key in ("native_files", "harbor_native_trials", "harbor_details")):
         from autoeval.planning.planning_observations import archive_native
 
         await keep_heartbeat(heartbeat, archive_native(
@@ -725,6 +728,13 @@ async def archive_terminal_child(
             summary = {**summary, "tool_exit_code": 0, "diagnostic": collected["diagnostic"]}
         if state == "succeeded" and summary["validity"] != "complete":
             state = "failed"
+    if outputs:
+        from autoeval.planning.planning_observations import archive_native
+
+        await keep_heartbeat(heartbeat, archive_native(
+            sessions, settings, run_id, child, {"job_outputs": outputs}, child_secret,
+            adapter=adapter, model_secret=secret,
+        ))
     if state == "cancelled" and reason == "cancelled_before_launch":
         summary = {"reason": reason, "dispatch_reconciled": True}
     if result.get("sample_dispatch") is not None:

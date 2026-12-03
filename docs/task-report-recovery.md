@@ -43,6 +43,18 @@ python -m autoeval.reporting.recover_results RUN_UUID --republish-native-summary
 
 命令追加当前报告并记录旧报告 ID/SHA、原统一结果 SHA、原因和方法版本；相同输入重复执行幂等。它不从日志或 CSV 读取人工可改写的成绩，不启动执行器、适配器或模型，不新增 Case 尝试，也不改变失败状态、partial validity、异常 Case 空分、榜单或有效历史审批规则。
 
+## 已取消的 DeepSWE 作业恢复
+
+SSH 作业的统一结果先于可选文件预览入库。报告管理、任务详情和榜单按两位小数显示成绩，报告证据保留原始数值。
+
+首轮单数据集任务因 `recorded_container_missing` 取消、旧报告没有结果归档时，可以使用原 SSH 节点的持久化输出恢复。在完成目标库与对象存储备份后，为一次性恢复进程提供平台 API 环境，并将原节点的 `/data/autoeval/outputs/<run_uuid>` **按相同绝对路径只读挂载**。目录应包含子作业目录和同级隐藏归属回执。取原始报告完整 SHA-256，然后从后端环境执行：
+
+```text
+python -m autoeval.reporting.recover_results RUN_UUID --recover-mounted-output --expected-report-sha256 OLD_REPORT_SHA256 --reason "从同一次 DeepSWE 作业的持久化输出恢复"
+```
+
+恢复核对数据库登记的路径、归属回执、冻结样本及结构化评分，按原轮次归档 Case 并追加报告。原任务保持已取消，旧报告可按 ID 查阅。缺少统一结果、存在后续轮次或不能核验成绩时，事务回滚。核对新报告的证据状态、已归档样本数及准确率后，可移除恢复进程的只读挂载。
+
 ## 查询和页面
 
 - `/reports`、`/reports/{id}`：一任务一行，dataset_results 返回各数据集成绩及独立基线比较。

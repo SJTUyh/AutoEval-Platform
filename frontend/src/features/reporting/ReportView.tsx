@@ -1,3 +1,4 @@
+import { formatAccuracy, formatScore } from "../../shared/format";
 import { ReportHint } from "./ReportHint";
 import { validityLabels } from "../../shared/status";
 import { ArrowRight } from "lucide-react";
@@ -77,13 +78,9 @@ const analysisLabels: Record<string, string> = {
   unresolved: "待查证",
 };
 
-function accuracyText(value: number | null) {
-  return value == null ? "—" : `${value}%`;
-}
-
 function baselineValue(value: number | null, unit: string | null) {
   if (value == null) return "—";
-  return `${value}${unit === "percent" ? "%" : unit ? ` ${unit}` : ""}`;
+  return `${formatScore(value)}${unit === "percent" ? "%" : unit ? ` ${unit}` : ""}`;
 }
 
 function evidenceText(value: unknown) {
@@ -212,7 +209,7 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
         : "error";
   const difference =
     verified && baseline.status === "matched" && baseline.difference != null
-      ? `${baseline.difference > 0 ? "+" : ""}${baseline.difference}${baseline.baseline_unit === "percent" ? "pp" : baseline.baseline_unit ? ` ${baseline.baseline_unit}` : ""}`
+      ? `${baseline.difference > 0 ? "+" : ""}${formatScore(baseline.difference)}${baseline.baseline_unit === "percent" ? "pp" : baseline.baseline_unit ? ` ${baseline.baseline_unit}` : ""}`
       : "—";
 
   return (
@@ -278,7 +275,7 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
                 return <tr key={dataset.dataset_key}>
                   <td>{dataset.dataset_key}</td>
                   <td>{dataset.summary.successful_samples ?? "—"}/{dataset.summary.expected_samples ?? "—"} · {validityLabels[dataset.validity] ?? dataset.validity}</td>
-                  <td>{accuracyText(hasEvidence ? dataset.summary.accuracy : null)}</td>
+                  <td>{formatAccuracy(hasEvidence ? dataset.summary.accuracy : null)}</td>
                   <td>{baselineValue(comparison.baseline_value, comparison.baseline_unit)}</td>
                   <td>{hasEvidence && comparison.difference != null ? comparison.difference.toFixed(2) : "不可直接比较"}</td>
                   <td><button className="link" onClick={() => {
@@ -325,7 +322,7 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
             <div className="report-quality-metrics">
               <div>
                 <span>准确率{accuracyLabel}</span>
-                <strong>{accuracyText(verified ? summary.accuracy : null)}</strong>
+                <strong>{formatAccuracy(verified ? summary.accuracy : null)}</strong>
               </div>
               <div>
                 <span>成功 / 预期</span>
@@ -349,7 +346,7 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
                   <tbody>
                     <tr>
                       <td>准确率<small>所选样本清单</small></td>
-                      <td>{accuracyText(summary.accuracy)}</td>
+                      <td>{formatAccuracy(summary.accuracy)}</td>
                       <td>{baselineValue(baseline.baseline_value, baseline.baseline_unit)}</td>
                       <td>{difference}</td>
                       <td>{[baseline.baseline_key, baseline.baseline_version, baseline.baseline_direction].filter(Boolean).join(" · ") || "—"}</td>

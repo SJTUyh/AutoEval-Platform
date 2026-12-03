@@ -20,6 +20,10 @@
   window.analysisCalls = [];
   window.fetch = async (url, options = {}) => {
     const href = String(url);
+    if (href.endsWith('/auth/me')) return response({
+      id: 'fixture-user', provider: 'local', login: 'fixture', display_name: 'Fixture',
+      email: null, avatar_url: null, role: 'regular',
+    });
     if (href.includes('/reports?')) return response([report()]);
     if (href.endsWith('/analysis:start') || href.endsWith('/analysis:retry')) {
       window.analysisCalls.push({ href, method: options.method });

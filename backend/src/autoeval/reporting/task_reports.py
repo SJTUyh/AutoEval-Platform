@@ -428,10 +428,13 @@ async def publish_task_report(session, settings, run_id, *, revision_ids=()):
                     DatasetExecution.run_id == run_id, DatasetExecution.task_id == task["task_id"]
                 )
             )
-            summary = report_summary(child.summary if child else None) or {
+            summary = prior_summaries.get(task["dataset"]) or {
                 "validity": "failed",
                 "accuracy": None,
                 "scoring_status": "failed",
+                "expected_samples": len(task["samples"]),
+                "missing_samples": len(task["samples"]),
+                **(report_summary(child.summary if child else None) or {}),
             }
             ref = None
         else:
@@ -571,13 +574,16 @@ async def publish_follow_up_report(
     return report
 
 
-async def republish_native_summary(session, settings, run_id, *, expected_report_sha256, reason):
+async def republish_native_summary(
+    session, settings, run_id, *, expected_report_sha256, reason, recover_mounted=False
+):
     """Append a native-score interpretation without changing execution evidence."""
     if not reason.strip() or not expected_report_sha256:
         raise ValueError("Recovery reason and expected report SHA-256 required")
     run = await session.get(EvaluationRun, run_id, with_for_update=True)
-    if run is None or run.state != "failed":
-        raise ValueError("Only a failed terminal task can be republished")
+    expected_state = "cancelled" if recover_mounted else "failed"
+    if run is None or run.state != expected_state:
+        raise ValueError(f"Expected a {expected_state} terminal task")
     snapshot = await session.scalar(select(RunSnapshot).where(RunSnapshot.run_id == run_id))
     if snapshot is None or checksum(snapshot.canonical_body) != snapshot.sha256:
         raise ValueError("Run snapshot hash mismatch")
@@ -615,17 +621,49 @@ async def republish_native_summary(session, settings, run_id, *, expected_report
     ):
         raise ValueError("Original report does not match the frozen task")
     archive = datasets[0].get("archive") or {}
+    child = None
+    if recover_mounted:
+        if archive:
+            raise ValueError("Expected original report without a result collection")
+        if current.id != source.id:
+            from autoeval.reporting.report_integrity import verified_report_body
+
+            status, body = await verified_report_body(settings, current, run, snapshot)
+            revision = (body or {}).get("report_revision", {})
+            if (
+                status == "verified"
+                and current.execution_round == 1
+                and revision.get("method") == "mounted-output-recovery.v1"
+                and revision.get("previous_report_sha256") == source.sha256
+                and revision.get("previous_report_id") == str(source.id)
+                and revision.get("reason") == reason
+            ):
+                return source, current
+            raise ValueError("A different or unverifiable report is already current")
+        from autoeval.reporting.mounted_results import collect_mounted_result
+
+        child, archive = await collect_mounted_result(
+            session, settings, run_id, snapshot.canonical_body, tasks[0]
+        )
     if archive.get("kind") != "original":
         raise ValueError("Native-summary republish requires the original result archive")
     raw = await asyncio.to_thread(read_manifest, settings, SimpleNamespace(**archive))
     summary = scored_summary(
         canonical_manifest(raw),
         tasks[0],
-        legacy_deepswe_scores="verifier_apply_failed_attempts" not in datasets[0]["summary"],
+        legacy_deepswe_scores=not recover_mounted
+        and "verifier_apply_failed_attempts" not in datasets[0]["summary"],
     )
-    if summary["accuracy"] is None or summary["metric_conversion"] != "verified_native_summary":
+    if summary["accuracy"] is None or (
+        not recover_mounted and summary["metric_conversion"] != "verified_native_summary"
+    ):
         raise ValueError("No verified AISBench native summary is available")
-    section = {**datasets[0], "summary": summary, "validity": summary["validity"]}
+    section = {
+        **datasets[0],
+        "summary": summary,
+        "validity": summary["validity"],
+        "archive": archive,
+    }
     aggregate = {
         "accuracy": None,
         "dataset_count": 1,
@@ -645,13 +683,17 @@ async def republish_native_summary(session, settings, run_id, *, expected_report
         "run_id": str(run_id),
         "snapshot_sha256": snapshot.sha256,
         "execution_origin": snapshot.canonical_body["execution_origin"],
-        "validity": "complete" if summary["validity"] == "complete" else "partial",
+        "validity": "complete"
+        if not recover_mounted and summary["validity"] == "complete"
+        else "partial",
         "summary": aggregate,
         "datasets": [section],
         "historical_task_state": original.get("historical_task_state", run.state),
         "round": 1,
         "report_revision": {
-            "method": "native-summary-republish.v1",
+            "method": "mounted-output-recovery.v1"
+            if recover_mounted
+            else "native-summary-republish.v1",
             "reason": reason,
             "previous_report_id": str(source.id),
             "previous_report_sha256": source.sha256,
@@ -672,6 +714,8 @@ async def republish_native_summary(session, settings, run_id, *, expected_report
         body,
         allow_same_round=True,
     )
+    if child is not None:
+        child.summary = {**child.summary, **summary, "recovery_report_id": str(report.id)}
     return source, report
 
 
