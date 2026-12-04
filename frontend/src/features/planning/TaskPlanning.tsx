@@ -26,8 +26,13 @@ type Options = {
   manifests: { id: string; dataset: string; scope: string; sample_count: number; sha256?: string }[];
   curves: { id: string; target_id: string; resource_id: string; resource_kind: string; measured_at: string }[];
 };
+type StandardConfig = {
+  input_id: string; revision: string; version_name: string; source_model: string;
+  benchmark: string; dataset: string | null; has_standard_config: boolean; created_at: string;
+};
+type BlockingDetail = { code?: string; title?: string; detail?: string; action?: string };
 type DatasetEnvironmentPreview = components["schemas"]["DatasetEnvironmentPreview"];
-type DatasetCheck = { execution_mode?: string; image_id?: string; readonly_mounts?: (string | { source: string; target: string })[]; preflight_evidence?: PreflightEvidence; task_id: string; assigned_resource_id?: string; dataset: string; data_path: string | null; tool_revision: string | null; expected_tool_revision: string; blocking_reasons: string[]; warnings?: string[] };
+type DatasetCheck = { execution_mode?: string; image_id?: string; readonly_mounts?: (string | { source: string; target: string })[]; preflight_evidence?: PreflightEvidence; task_id: string; assigned_resource_id?: string; dataset: string; data_path: string | null; tool_revision: string | null; expected_tool_revision: string; blocking_reasons: string[]; warnings?: string[]; blocking_details?: BlockingDetail[] };
 const preflightReasons: Record<string, string> = {
   dataset_mount_content_mismatch: "AISBench 配置所需的数据文件缺失、为空或位于登记挂载以外",
   dataset_resource_mismatch: "执行配置未绑定所选节点",
@@ -189,7 +194,31 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
         resource_ids: [...new Set(ids.map(id => aliases.get(id) || id))] } };
     }) };
   }, [loadedOptions, ssh.rows]);
-  const [selection, setSelection] = useState<Record<string, { compilation: string; manifest: string }>>({});
+  const [selection, setSelection] = useState<Record<string, { standard: string; compilation: string; manifest: string }>>({});
+  const [standardCatalog, setStandardCatalog] = useState<{ target: string; rows: StandardConfig[] }>({ target: "", rows: [] });
+  // Pair the catalog with its target so a stale list cannot leak across target switches.
+  const standardConfigs = standardCatalog.target === target ? standardCatalog.rows : [];
+  const [standardError, setStandardError] = useState("");
+  const standardGeneration = useRef(0);
+  // Backend already sorts by creation time; keep a local sort so "latest" stays stable offline.
+  const latestStandard = (dataset: string) => standardConfigs
+    .filter(config => config.dataset === dataset)
+    .sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""))[0];
+  useEffect(() => {
+    setSelection({});
+    setStandardCatalog({ target, rows: [] });
+    setStandardError("");
+    const generation = ++standardGeneration.current;
+    if (!target) return;
+    void apiGet<StandardConfig[]>(`/planning/standard-configs?target_id=${encodeURIComponent(target)}`)
+      .then(rows => { if (generation === standardGeneration.current) setStandardCatalog({ target, rows: Array.isArray(rows) ? rows : [] }); })
+      .catch(error => {
+        if (generation !== standardGeneration.current) return;
+        setStandardCatalog({ target, rows: [] });
+        setStandardError(error instanceof Error ? error.message : "标准配置目录加载失败，请重试。");
+      });
+    return () => { standardGeneration.current += 1; };
+  }, [target]);
   const [enabled, setEnabled] = useState<string[]>([]);
   const [curve, setCurve] = useState("");
   const [onlineBadcase, setOnlineBadcase] = useState(false);
@@ -299,7 +328,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       for (const [dataset, selected] of Object.entries(current)) {
         const config = options.compilations.find(c => c.id === selected.compilation);
         const ids = config?.runtime_config?.resource_ids;
-        if (Array.isArray(ids) && !resourceIds.some(id => ids.includes(id))) { next[dataset] = { compilation: "", manifest: "" }; changed = true; }
+        if (Array.isArray(ids) && !resourceIds.some(id => ids.includes(id))) { next[dataset] = { ...selected, compilation: "", manifest: "" }; changed = true; }
       }
       return changed ? next : current;
     });
@@ -374,17 +403,14 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const preflightTone = checking ? "checking" : preflight?.result?.execution_ready ? "passed" : "blocked";
   const autoFillDataset = (dataset: string, active: boolean) => {
     setEnabled(rows => active ? [...new Set([...rows, dataset])] : rows.filter(row => row !== dataset));
-    if (!active) { setSelection(rows => ({ ...rows, [dataset]: { compilation: "", manifest: "" } })); return; }
-    const candidates = options.compilations.filter(c => c.target_id === target && c.input_ready && c.dataset === dataset && (!Array.isArray(c.runtime_config?.resource_ids) || (c.runtime_config.resource_ids as string[]).some(id => resources.rows.some(r => r.id === id))));
-    const chosen = candidates[0];
-    const allowed = chosen?.runtime_config?.manifest_ids;
-    const full = options.manifests.filter(m => m.dataset === dataset && m.scope === "full" && (!Array.isArray(allowed) || allowed.includes(m.id)));
-    setSelection(rows => ({ ...rows, [dataset]: { compilation: chosen?.id || "", manifest: full.length === 1 ? full[0].id : "" } }));
-    const bound = chosen?.runtime_config?.resource_ids;
-    if (!manualNodeSelection.current && Array.isArray(bound)) {
-      const matching = bound.filter((id): id is string => typeof id === "string" && resources.rows.some(r => r.id === id));
-      if (matching.length) { setResourceIds(ids => [...new Set([...ids, ...matching])]); setResource(current => current || matching[0]); }
-    }
+    if (!active) { setSelection(rows => ({ ...rows, [dataset]: { standard: "", compilation: "", manifest: "" } })); return; }
+    // Selecting a dataset only seeds the newest standard revision; compilation stays explicit.
+    const full = options.manifests.filter(m => m.dataset === dataset && m.scope === "full");
+    setSelection(rows => ({ ...rows, [dataset]: {
+      standard: latestStandard(dataset)?.input_id || "",
+      compilation: "",
+      manifest: full[0]?.id || "",
+    } }));
   };
   const [configuring, setConfiguring] = useState(false);
   const [configFeedback, setConfigFeedback] = useState<Record<string, string>>({});
@@ -395,20 +421,29 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     setConfiguring(false); setConfigFeedback({}); setConfigError("");
     return () => { configGeneration.current += 1; };
   }, [configContext]);
-  const configureDatasets = async () => {
+  const compileSelection = async (datasetsToConfigure: string[], inputIds?: Record<string, string>) => {
+    if (!target || !datasetsToConfigure.length) return;
     const generation = ++configGeneration.current;
     setConfiguring(true); setConfigError(""); setConfigFeedback({});
     try {
-      const rows = await apiPost<components["schemas"]["ConfiguredDataset"][]>("/planning/batch-configure", {
-        target_id: target, datasets: enabled, resource_ids: resourceIds,
-      });
+      const body: { target_id: string; datasets: string[]; resource_ids: string[]; input_ids?: Record<string, string> } = {
+        target_id: target, datasets: datasetsToConfigure, resource_ids: resource ? [resource] : resourceIds,
+      };
+      // One-click deliberately omits input_ids/revision so the backend picks the newest standard.
+      if (inputIds) body.input_ids = inputIds;
+      const rows = await apiPost<components["schemas"]["ConfiguredDataset"][]>("/planning/batch-configure", body);
       if (generation !== configGeneration.current) return;
       await refresh();
       if (generation !== configGeneration.current) return;
       setSelection(current => {
         const next = { ...current };
         for (const row of rows) {
-          if (row.compilation_id) next[row.dataset] = { compilation: row.compilation_id, manifest: current[row.dataset]?.manifest || "" };
+          const previous = current[row.dataset] ?? { standard: "", compilation: "", manifest: "" };
+          next[row.dataset] = {
+            standard: inputIds?.[row.dataset] ?? latestStandard(row.dataset)?.input_id ?? "",
+            compilation: row.compilation_id || previous.compilation,
+            manifest: previous.manifest,
+          };
         }
         return next;
       });
@@ -420,6 +455,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       if (generation === configGeneration.current) setConfiguring(false);
     }
   };
+  const configureDatasets = () => compileSelection(enabled);
   const allDatasetsEnabled = datasets.every(dataset => enabled.includes(dataset));
   const toggleAllDatasets = () => {
     for (const dataset of datasets) {
@@ -437,15 +473,25 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     const next = { ...selection };
     const boundIds = new Set(resourceIds);
     for (const dataset of enabled) {
+      // A chosen standard version owns this row: never auto-pick a stale compilation over it.
+      // Users get an explicit compilation only via 一键配置 or by switching the standard version.
+      if (selection[dataset]?.standard) continue;
+      const standard = latestStandard(dataset)?.input_id || "";
       const candidates = options.compilations.filter(c => c.target_id === target && c.input_ready && c.dataset === dataset && (!Array.isArray(c.runtime_config?.resource_ids) || (c.runtime_config.resource_ids as string[]).some(id => resources.rows.some(r => r.id === id))));
       const current = candidates.find(c => c.id === selection[dataset]?.compilation);
       const chosen = current ?? candidates[0];
-      if (!chosen) continue;
+      if (!chosen) {
+        if (!selection[dataset] || selection[dataset].standard !== standard) {
+          next[dataset] = { standard, compilation: selection[dataset]?.compilation || "", manifest: selection[dataset]?.manifest || "" };
+          changed = true;
+        }
+        continue;
+      }
       const allowed = chosen.runtime_config?.manifest_ids;
       const manifests = options.manifests.filter(m => m.dataset === dataset && (!Array.isArray(allowed) || allowed.includes(m.id)));
       const full = manifests.filter(m => m.scope === "full");
-      const manifest = manifests.some(m => m.id === selection[dataset]?.manifest) ? selection[dataset].manifest : full.length === 1 ? full[0].id : "";
-      if (selection[dataset]?.compilation !== chosen.id || selection[dataset]?.manifest !== manifest) { next[dataset] = { compilation: chosen.id, manifest }; changed = true; }
+      const manifest = manifests.some(m => m.id === selection[dataset]?.manifest) ? selection[dataset].manifest : full[0]?.id || "";
+      if (selection[dataset]?.compilation !== chosen.id || selection[dataset]?.manifest !== manifest || selection[dataset]?.standard !== standard) { next[dataset] = { standard, compilation: chosen.id, manifest }; changed = true; }
       const ids = chosen.runtime_config?.resource_ids;
       if (!manualNodeSelection.current && Array.isArray(ids)) for (const id of ids) if (typeof id === "string" && resources.rows.some(r => r.id === id)) boundIds.add(id);
     }
@@ -458,10 +504,10 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     } else if (!resource && ids.length) {
       setResource(ids[0]);
     }
-  }, [target, enabled, options, resources.rows, selection, resourceIds, resource]);
+  }, [target, enabled, options, resources.rows, selection, resourceIds, resource, standardConfigs]);
   const result = preflight?.result;
   const checks = result?.dataset_checks ?? [];
-  const failedCheck = checks.find(check => check.blocking_reasons.length);
+  const failedCheck = checks.find(check => check.blocking_reasons.length || !!check.blocking_details?.length);
   const passedCount = checks.filter(check => !check.blocking_reasons.length).length;
   const terminal = !!preflight && !checking;
   const blocked = terminal && !result?.execution_ready;
@@ -470,8 +516,9 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const failureReason = failedCheck ? `${failedCheck.dataset} · ${describePreflight(failedCheck.blocking_reasons)}`
     : describePreflight(overallReasons) || result?.reason || (preflight?.state === "cancelled"
       ? "环境检查已取消，请重新检查。" : "请检查节点连接和后台任务状态后重新检查。");
+  const configMessage = Object.values(configFeedback).filter(Boolean).join("；");
   const missingInput = !target ? "请选择模型服务" : !enabled.length ? "请启用至少一个数据集"
-    : incomplete ? `请补全 ${enabled.filter(d => !selection[d]?.compilation || !selection[d]?.manifest).join("、")} 的配置或样本范围`
+    : incomplete ? (configMessage || `请补全 ${enabled.filter(d => !selection[d]?.compilation || !selection[d]?.manifest).join("、")} 的配置或样本范围；可点击“一键配置”查看具体原因`)
     : !resource ? "请选择 SSH 节点" : "";
   const blocker = missingInput || checkError || (checkExpired ? "环境检查已过期，请重新检查。" : blocked ? failureReason : "");
   function revealBlocker() {
@@ -559,6 +606,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     </div>
     <p className="muted">勾选数据集后，点击「一键配置」即可按最新导入的标准生成执行配置。也可直接选择已有配置和样本范围。</p>
     {configError && <p role="alert">{configError}</p>}
+    {standardError && <p role="alert">{standardError}</p>}
     <div className="dataset-select-all-mobile">{selectAllButton}</div>
     <TableWrap><table className="planning-table"><thead><tr><th scope="col">{selectAllButton}</th><th>数据集</th><th>执行配置</th><th>样本范围</th><th>状态</th></tr></thead><tbody>{datasets.map(d => {
       const active = enabled.includes(d);
@@ -569,17 +617,22 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       const check = preflight?.result?.dataset_checks?.find(row => row.dataset === d);
       const planned = preview.find(row => row.dataset === d);
       const assigned = resources.rows.find(r => r.id === (check || planned)?.assigned_resource_id);
-      const configs = groups.find(group => group.dataset === d)!.configs;
+      const standards = standardConfigs.filter(config => config.dataset === d);
+      const versionCounts = new Map<string, number>();
+      for (const config of standards) versionCounts.set(config.version_name, (versionCounts.get(config.version_name) || 0) + 1);
       return <tr key={d}>
         <td><input type="checkbox" aria-label={`启用 ${d}`} checked={active}
           onChange={event => autoFillDataset(d, event.target.checked)} /></td>
         <td>{d}</td>
         <td data-label="执行配置">
           <DatasetSelect label={`${d} 执行配置`} disabled={!active || !target}
-            value={selection[d]?.compilation || ""}
-            placeholder={!target ? "先选择模型服务" : !configs.length ? "暂无可用配置" : "请选择执行配置"}
-            options={configs.map(c => ({ id: c.id, label: configs.some(other => other.id !== c.id && other.name === c.name) ? `${c.name} · ${c.id.slice(0, 8)}` : c.name }))}
-            onChange={compilation => setSelection(rows => ({ ...rows, [d]: { ...rows[d], compilation } }))} />
+            value={selection[d]?.standard || ""}
+            placeholder={!target ? "先选择模型服务" : !standards.length ? "该模型在标准仓没有此数据集配置" : "请选择执行配置"}
+            options={standards.map(config => ({ id: config.input_id, label: `${config.version_name} · ${config.source_model}${(versionCounts.get(config.version_name) || 0) > 1 ? ` · ${config.revision.slice(0, 8)}` : ""}` }))}
+            onChange={standard => {
+              setSelection(rows => ({ ...rows, [d]: { standard, compilation: "", manifest: standard ? rows[d]?.manifest || "" : "" } }));
+              if (standard) void compileSelection([d], { [d]: standard });
+            }} />
           {active && configFeedback[d] && <small role="status">{configFeedback[d]}</small>}
           {active && planned && <small>{hostNames.get(planned.assigned_resource_id)} · {planned.execution_mode}
             {planned.blocking_reasons.length ? " · " + describePreflight(planned.blocking_reasons)
@@ -587,12 +640,12 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
           {active && chosenConfig && assigned && check?.tool_revision && <small className="muted">AISBench {check.tool_revision.slice(0, 12)}</small>}
         </td>
         <td data-label="样本范围">
-          <DatasetSelect label={`${d} 样本范围`} disabled={!active || !selection[d]?.compilation}
-            value={selection[d]?.manifest || ""} placeholder="请选择已绑定清单"
+          <DatasetSelect label={`${d} 样本范围`} disabled={!active || availableManifests.length === 0}
+            value={selection[d]?.manifest || ""} placeholder={availableManifests.length ? "请选择已绑定清单" : "暂无可用清单，请先导入"}
             options={availableManifests.map(m => ({ id: m.id, label: `${m.scope === "full" ? "全量" : "Lite"} · ${m.sample_count} 个样本 · ${m.id.slice(0, 8)}` }))}
             onChange={manifest => setSelection(rows => ({ ...rows, [d]: { ...rows[d], manifest } }))} />
         </td>
-        <td><span className="planning-row-state">{!active ? "未启用" : !configs.length ? "需配置" : selection[d]?.compilation && selection[d]?.manifest ? "已配置" : "待补全"}</span></td>
+        <td><span className="planning-row-state">{!active ? "未启用" : configuring ? "生成中" : selection[d]?.compilation && selection[d]?.manifest ? "已配置" : !resource ? "待选服务器" : "需处理"}</span></td>
       </tr>;
     })}</tbody></table></TableWrap>
     {previewError && <p role="status">{previewError}</p>}
@@ -611,16 +664,22 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     {resources.loading ? <p role="status">正在加载 SSH 节点…</p> : resources.error ? <div className="inline"><p role="alert">{resources.error}</p><button onClick={resources.retry}>重新加载</button></div> : !resources.rows.length ? <div className="notice"><p>资源池暂无可用的 SSH 节点。</p><button type="button" onClick={() => onManagePool(true)}>添加 SSH 节点</button></div> : <ResourceMultiSelect hosts={hosts} showChips={!preflight || (checking && !result?.preflight_progress && !checks.length)} value={resourceIds} onChange={ids => { manualNodeSelection.current = true; setResourceIds(ids); setResource(ids[0] || ""); }} />}
     <div className="planning-actions">
       <button disabled={busy || !ready || checking} onClick={() => { requestedCheck.current = preflightFingerprint; setCheckRequest(n => n + 1); }}>{checking ? "正在检查…" : preflight || checkExpired || checkError ? "重新检查" : "环境检查"}</button>
-      <p className="muted">仅检查环境，不发起测评。</p>
+      <p className="muted">{!ready ? (Object.values(configFeedback).filter(Boolean).join("；") || blocker || "请先完成数据集配置和服务器选择。") : "仅检查环境，不发起测评。"}</p>
     </div>
     {preflight && <PreflightNodes hosts={hosts} selectedIds={resourceIds} datasets={enabled} job={preflight} />}
     {terminal && <details key={preflight.id} ref={checkDetails} className="planning-management preflight-details" open={blocked}>
       <summary>查看环境检查详情</summary>
       {overallReasons.length > 0 && <p>{describePreflight(overallReasons)}</p>}
       {blocked && !failedCheck && !overallReasons.length && <p>{failureReason}</p>}
-      {checks.map(check => <details key={check.task_id} ref={check === failedCheck ? firstBlocker : undefined} open={!!check.blocking_reasons.length}>
-        <summary>{check.dataset}{check.blocking_reasons.length > 0 && " · 存在阻塞"}</summary>
-        {!!check.blocking_reasons.length && <p>{describePreflight(check.blocking_reasons)}</p>}
+      {checks.map(check => <details key={check.task_id} ref={check === failedCheck ? firstBlocker : undefined} open={!!check.blocking_details?.length || !!check.blocking_reasons.length}>
+        <summary>{check.dataset}{(!!check.blocking_details?.length || check.blocking_reasons.length > 0) && " · 存在阻塞"}</summary>
+        {check.blocking_details?.length
+          ? check.blocking_details.map((item, index) => <p key={item.code || index}>
+            <strong>{item.title || item.code || "阻塞原因"}</strong>
+            {item.detail && <small>{item.detail}</small>}
+            {item.action && <small> · 建议：{item.action}</small>}
+          </p>)
+          : !!check.blocking_reasons.length && <p>{describePreflight(check.blocking_reasons)}</p>}
         <dl>
           <dt>匹配节点</dt><dd>{hostNames.get(check.assigned_resource_id || "") || "待匹配"}</dd>
           {check.execution_mode && <><dt>运行模式</dt><dd>{check.execution_mode}</dd><dt>执行镜像</dt><dd><code>{check.image_id}</code></dd>
@@ -663,12 +722,12 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
             </li>)}</ol>}
         </div>}
       </section>
-      {payload.tasks.map(t => <section className={`strategy-card${payload.tasks.length === 1 ? " strategy-sample-single" : ""}`} key={t.dataset} aria-label={`${t.dataset} 样本执行设置`}>
-        <div className="strategy-card-heading"><h3>{t.dataset} 样本</h3><span>数据集内部</span></div>
+      {enabled.map(dataset => <section className={`strategy-card${enabled.length === 1 ? " strategy-sample-single" : ""}`} key={dataset} aria-label={`${dataset} 样本执行设置`}>
+        <div className="strategy-card-heading"><h3>{dataset} 样本</h3><span>数据集内部</span></div>
         <div className="strategy-controls">
-          <div><span className="strategy-field-label">执行方式</span><StrategyChoice label={`${t.dataset} 样本执行策略`} parallel={currentConcurrency(t.dataset) > 1} onChange={value => setConcurrency(v => ({ ...v, [t.dataset]: value ? 2 : 1 }))} /></div>
-          <label>同时执行的样本数<input aria-label={`${t.dataset} case 并发`} type="number" min={1} max={256} disabled={currentConcurrency(t.dataset) <= 1} value={currentConcurrency(t.dataset)} onChange={e => setConcurrency(v => ({ ...v, [t.dataset]: Number(e.target.value) }))} /></label>
-        </div><p className="strategy-help">{currentConcurrency(t.dataset) > 1 ? "并行处理多个样本；以此处设置覆盖配置默认并发，仍受资源能力限制。" : "每次处理一个样本，完成后再执行下一个。"}</p>
+          <div><span className="strategy-field-label">执行方式</span><StrategyChoice label={`${dataset} 样本执行策略`} parallel={currentConcurrency(dataset) > 1} onChange={value => setConcurrency(v => ({ ...v, [dataset]: value ? 2 : 1 }))} /></div>
+          <label>同时执行的样本数<input aria-label={`${dataset} case 并发`} type="number" min={1} max={256} disabled={currentConcurrency(dataset) <= 1} value={currentConcurrency(dataset)} onChange={e => setConcurrency(v => ({ ...v, [dataset]: Number(e.target.value) }))} /></label>
+        </div><p className="strategy-help">{currentConcurrency(dataset) > 1 ? "并行处理多个样本；以此处设置覆盖配置默认并发，仍受资源能力限制。" : "每次处理一个样本，完成后再执行下一个。"}</p>
       </section>)}
       <section className="strategy-card" aria-label="在线 badcase 检测">
         <div className="strategy-card-heading"><h3>在线 badcase 检测</h3><span>可选 · 默认关闭</span></div>

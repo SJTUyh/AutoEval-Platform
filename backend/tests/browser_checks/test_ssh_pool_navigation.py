@@ -37,6 +37,13 @@ def test_legacy_host_has_one_row_and_one_choice(browser_page):
             data = {"evaluation_ready": False}
         elif path == "/target-bindings":
             data = [{"id": "model", "remote_model": "Host grouping fixture"}]
+        elif path == "/planning/standard-configs":
+            data = [{
+                "input_id": "standard", "revision": "a" * 40, "version_name": "2026-RP0",
+                "source_model": "Host grouping fixture", "benchmark": "GPQA_Diamond",
+                "dataset": "GPQA", "has_standard_config": True,
+                "created_at": "2026-11-01T00:00:00Z",
+            }]
         elif path == "/planning/options":
             data = {"compilations": [{
                 "id": "config", "dataset": "GPQA", "target_id": "model", "input_ready": True,
@@ -76,7 +83,7 @@ def test_legacy_host_has_one_row_and_one_choice(browser_page):
     menu.get_by_role("button", name="完成选择").click()
     expect(picker).to_contain_text("已选 1 台主机")
     page.get_by_label("启用 GPQA").check()
-    expect(page.get_by_label("GPQA 执行配置")).to_have_value("config")
+    expect(page.get_by_label("GPQA 执行配置")).to_have_value("standard")
     page.get_by_role("button", name="环境检查", exact=True).click()
     expect(page.get_by_text("查看环境检查详情")).to_be_visible()
     assert preflights[-1]["resource_ids"] == bindings
@@ -162,6 +169,15 @@ def test_add_ssh_node_preserves_planning_form():
             data = [
                 {"id": "model", "remote_model": "Test model", "base_url": "https://example.invalid"}
             ]
+        elif path == "/planning/standard-configs":
+            data = [
+                {"input_id": "standard", "revision": "d" * 40, "version_name": "2026-RP0",
+                 "source_model": "Test model", "benchmark": "GPQA_Diamond", "dataset": "GPQA",
+                 "has_standard_config": True, "created_at": "2026-11-02T00:00:00Z"},
+                {"input_id": "standard-old", "revision": "e" * 40, "version_name": "2026-RP0-old",
+                 "source_model": "Test model", "benchmark": "GPQA_Diamond", "dataset": "GPQA",
+                 "has_standard_config": True, "created_at": "2026-10-01T00:00:00Z"},
+            ]
         elif path == "/planning/options":
             data = {
                 "compilations": [
@@ -241,9 +257,9 @@ def test_add_ssh_node_preserves_planning_form():
         page.get_by_text("Test model", exact=True).click()
         page.get_by_label("启用 GPQA").check()
         config = page.get_by_label("GPQA 执行配置")
-        expect(config).to_have_value("config")
+        expect(config).to_have_value("standard")
         expect(config.locator("option")).to_have_count(3)
-        expect(config.locator("option:checked")).to_have_text("GPQA · 精度测评 · 方案 1")
+        expect(config.locator("option:checked")).to_have_text("2026-RP0 · Test model")
         expect(page.get_by_label("GPQA 样本范围")).to_have_value("full")
 
         page.get_by_role("button", name="添加 SSH 节点").click()
@@ -345,7 +361,13 @@ def test_preflight_elapsed_and_all_pool_nodes():
                                          "warnings": ["dataset_not_validated"] if d == "GPQA" else [],
                                          "data_path": "/data/" + d,
                                          "blocking_reasons": ["dataset_path_missing"]
-                                         if path_missing and d == "MMMU-Pro" else []} for d in datasets
+                                         if path_missing and d == "MMMU-Pro" else [],
+                                         "blocking_details": [
+                                             {"code": "dataset_path_missing", "title": "数据目录缺失",
+                                              "detail": "执行容器未配置 MMMU-Pro 数据目录",
+                                              "action": "在节点登记数据挂载"}
+                                         ] if path_missing and d == "MMMU-Pro" else []}
+                                        for d in datasets
                                     ]})
                 if len(attempts) == 1:
                     data["result"]["preflight_valid_until"] = (start + timedelta(minutes=5)).isoformat()
@@ -424,7 +446,9 @@ def test_preflight_elapsed_and_all_pool_nodes():
         details.get_by_text("查看环境检查详情", exact=True).click()
         summary.get_by_role("button", name="查看阻塞项").click()
         expect(blocked_dataset.locator("summary")).to_be_focused()
-        expect(blocked_dataset.get_by_text("配置缺少数据目录", exact=True)).to_be_visible()
+        expect(blocked_dataset.get_by_text("数据目录缺失", exact=True)).to_be_visible()
+        expect(blocked_dataset.get_by_text("执行容器未配置 MMMU-Pro 数据目录", exact=True)).to_be_visible()
+        expect(blocked_dataset.get_by_text("在节点登记数据挂载", exact=False)).to_be_visible()
         path_missing = False
         page.get_by_role("group", name="数据集执行策略").get_by_role("button", name="并行执行").click()
         expect(page.get_by_label("数据集同时运行数")).to_have_value("4")

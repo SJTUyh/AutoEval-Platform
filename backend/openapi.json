@@ -1625,6 +1625,74 @@
         }
       }
     },
+    "/api/autoeval/v1/planning/standard-configs": {
+      "get": {
+        "tags": [
+          "task planning"
+        ],
+        "summary": "Standard Configs",
+        "operationId": "standard_configs_api_autoeval_v1_planning_standard_configs_get",
+        "parameters": [
+          {
+            "name": "target_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Target Id"
+            }
+          },
+          {
+            "name": "dataset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "GPQA",
+                      "MMMU-Pro",
+                      "DeepSWE",
+                      "AutomationBench"
+                    ],
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Dataset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_list_StandardConfigOption__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/autoeval/v1/planning/batch-configure": {
       "post": {
         "tags": [
@@ -8096,6 +8164,29 @@
               }
             ],
             "title": "Revision"
+          },
+          "input_ids": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "propertyNames": {
+                  "enum": [
+                    "GPQA",
+                    "MMMU-Pro",
+                    "DeepSWE",
+                    "AutomationBench"
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Ids"
           }
         },
         "additionalProperties": false,
@@ -9327,6 +9418,27 @@
           "request_id"
         ],
         "title": "Envelope[list[JobAttempt]]"
+      },
+      "Envelope_list_StandardConfigOption__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/StandardConfigOption"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "request_id"
+        ],
+        "title": "Envelope[list[StandardConfigOption]]"
       },
       "ExecutionEnvironmentView": {
         "properties": {
@@ -12025,6 +12137,64 @@
           "tool_root"
         ],
         "title": "SharedImage"
+      },
+      "StandardConfigOption": {
+        "properties": {
+          "input_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Input Id"
+          },
+          "revision": {
+            "type": "string",
+            "title": "Revision"
+          },
+          "version_name": {
+            "type": "string",
+            "title": "Version Name"
+          },
+          "source_model": {
+            "type": "string",
+            "title": "Source Model"
+          },
+          "benchmark": {
+            "type": "string",
+            "title": "Benchmark"
+          },
+          "dataset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset"
+          },
+          "has_standard_config": {
+            "type": "boolean",
+            "title": "Has Standard Config"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "input_id",
+          "revision",
+          "version_name",
+          "source_model",
+          "benchmark",
+          "dataset",
+          "has_standard_config",
+          "created_at"
+        ],
+        "title": "StandardConfigOption"
       },
       "Submission": {
         "properties": {

@@ -75,6 +75,11 @@ async def storage_preflight(adapter, snapshot):
         snapshot.setdefault("blocking_reasons", []).append(
             f"执行器 {adapter.container_id[:12]} 需要可写持久挂载 {ROOT}"
         )
+        from autoeval_runtime.planning_runtime import blocking_detail
+
+        snapshot.setdefault("blocking_details", []).append(
+            blocking_detail("debug_storage_unavailable", {"resource_id": adapter.container_id})
+        )
     return snapshot
 
 

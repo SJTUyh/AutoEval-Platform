@@ -554,6 +554,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/autoeval/v1/planning/standard-configs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Standard Configs */
+        get: operations["standard_configs_api_autoeval_v1_planning_standard_configs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/autoeval/v1/planning/batch-configure": {
         parameters: {
             query?: never;
@@ -2513,6 +2530,10 @@ export interface components {
             resource_ids?: string[];
             /** Revision */
             revision?: string | null;
+            /** Input Ids */
+            input_ids?: {
+                [key: string]: string;
+            } | null;
         };
         /** ConfiguredDataset */
         ConfiguredDataset: {
@@ -2941,6 +2962,13 @@ export interface components {
         Envelope_list_JobAttempt__: {
             /** Data */
             data: components["schemas"]["JobAttempt"][];
+            /** Request Id */
+            request_id: string;
+        };
+        /** Envelope[list[StandardConfigOption]] */
+        Envelope_list_StandardConfigOption__: {
+            /** Data */
+            data: components["schemas"]["StandardConfigOption"][];
             /** Request Id */
             request_id: string;
         };
@@ -3909,6 +3937,31 @@ export interface components {
             harbor_revision: string;
             /** Tool Root */
             tool_root: string;
+        };
+        /** StandardConfigOption */
+        StandardConfigOption: {
+            /**
+             * Input Id
+             * Format: uuid
+             */
+            input_id: string;
+            /** Revision */
+            revision: string;
+            /** Version Name */
+            version_name: string;
+            /** Source Model */
+            source_model: string;
+            /** Benchmark */
+            benchmark: string;
+            /** Dataset */
+            dataset: string | null;
+            /** Has Standard Config */
+            has_standard_config: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
         };
         /** Submission */
         Submission: {
@@ -5263,6 +5316,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    standard_configs_api_autoeval_v1_planning_standard_configs_get: {
+        parameters: {
+            query: {
+                target_id: string;
+                dataset?: ("GPQA" | "MMMU-Pro" | "DeepSWE" | "AutomationBench")[] | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_list_StandardConfigOption__"];
                 };
             };
             /** @description Validation Error */

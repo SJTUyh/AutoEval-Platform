@@ -101,6 +101,40 @@ def test_registered_paths_require_unique_directory(tmp_path, monkeypatch):
     )
 
 
+def test_selected_shared_image_prefers_server_tool_root_and_mount(tmp_path, monkeypatch):
+    from autoeval.catalog.standard_environment import repository_environment
+
+    entry = next(
+        row
+        for row in discover(
+            Bundle.model_validate_json(
+                (Path(__file__).parent / "fixtures/standard_inputs/upstream.json").read_bytes()
+            )
+        )
+        if row["benchmark"] == "DeepSWE"
+    )
+    node = uuid.uuid4()
+    image = {
+        "version": "test",
+        "image_id": "sha256:" + "9" * 64,
+        "aisbench_revision": "1" * 40,
+        "harbor_revision": "2" * 40,
+        "tool_root": "/server-benchmark",
+    }
+    mount = {"source": "/host/tasks", "target": "/benchmark/ais_bench/datasets/deep-swe"}
+    path = tmp_path / "inventory.json"
+    path.write_text(
+        json.dumps(
+            {"aisbench_runtime": image, str(node): {"datasets": {"DeepSWE": [mount]}}}
+        )
+    )
+    monkeypatch.setenv("AE_PLANNING_CONTAINER_CONFIG", str(path))
+    body = CompileInput(input_policy="repository", resource_ids=[node])
+    resolved = repository_environment(entry, body, SimpleNamespace(), [node])
+    assert resolved.tool_root == "/server-benchmark"
+    assert resolved.task_path == "/benchmark/ais_bench/datasets/deep-swe"
+
+
 def test_supplied_startup_takes_precedence_over_platform_defaults():
     from autoeval.catalog.standard_inputs import read_repository_config
 

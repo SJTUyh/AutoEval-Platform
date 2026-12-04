@@ -276,6 +276,26 @@ def test_environment_cannot_override_locked_task_path():
     assert result["config"]["params"]["path"] == "/data/deep-swe/tasks"
 
 
+def test_selected_server_overrides_locked_task_path_and_records_override():
+    entry = next(row for row in discover(bundle()) if row["benchmark"] == "DeepSWE")
+    result = compile_config(
+        entry,
+        CompileInput(
+            task_path="/different",
+            tool_root="/benchmark",
+            resource_ids=[uuid.uuid4()],
+        ),
+    )
+    assert "environment_conflicts_with_standard:path" not in result["blocking_reasons"]
+    assert "standard_lock_conflict:params.path" not in result["blocking_reasons"]
+    assert result["config"]["params"]["path"] == "/different"
+    assert "params.path" not in result["locked_fields"]
+    assert result["field_sources"]["params.path"] == "platform-environment"
+    override = next(item for item in result["overrides"] if item["field"] == "params.path")
+    assert override["before"] == "/data/deep-swe/tasks"
+    assert override["after"] == "/different"
+
+
 @pytest.mark.parametrize("raw", ['{"x":1,"x":2}', '{"x":NaN}', '{"api_key":"secret"}'])
 def test_source_invalid_json_and_credentials_rejected(raw):
     with pytest.raises(ValidationError):
@@ -571,4 +591,135 @@ async def test_batch_configures_alpha5_and_reuses_named_snapshot(
                 },
             )
             assert adjusted.json()["data"]["standard_version_name"] == source.revision[:12]
+        await transaction.rollback()
+
+
+@pytest.mark.asyncio
+async def test_standard_configs_lists_revisions_and_input_ids_selects_exact_input(
+    isolated_database_url, tmp_path, monkeypatch
+):
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from autoeval.catalog.registry import Asset, AssetVersion
+    from autoeval.catalog.standard_inputs import StandardInputCompilation
+    from autoeval.resources.models import ResourceProvider, SSHResourceBinding, TargetBinding
+
+    source = bundle()
+    revisions = ["a" * 40, "b" * 40]
+    node_id = uuid.uuid4()
+    shared = {
+        "version": "fixture",
+        "image_id": "sha256:" + "9" * 64,
+        "aisbench_revision": "a" * 40,
+        "harbor_revision": "b" * 40,
+        "tool_root": "/benchmark",
+    }
+    inventory = tmp_path / "nodes.json"
+    inventory.write_text(
+        json.dumps(
+            {
+                "aisbench_runtime": shared,
+                str(node_id): {"datasets": {"DeepSWE": ["/data/deep-swe/tasks"]}},
+            }
+        )
+    )
+    monkeypatch.setenv("AE_PLANNING_CONTAINER_CONFIG", str(inventory))
+
+    async def tags():
+        return {
+            "tags": [
+                {"name": "r1-tag", "revision": revisions[0]},
+                {"name": "r2-tag", "revision": revisions[1]},
+            ],
+            "status": "available",
+        }
+
+    monkeypatch.setattr("autoeval.catalog.standard_inputs.fetch_repository_tags", tags)
+    app = create_app(
+        Settings(environment="test", auth_mode="local", database_url=isolated_database_url)
+    )
+    async with app.router.lifespan_context(app), app.state.engine.connect() as connection:
+        transaction = await connection.begin()
+        app.state.sessions = async_sessionmaker(
+            connection, expire_on_commit=False, join_transaction_mode="create_savepoint"
+        )
+        async with app.state.sessions() as session, session.begin():
+            model = Asset(kind="model", asset_key=uuid.uuid4().hex, name="deepseek-flash")
+            session.add(model)
+            await session.flush()
+            ver = AssetVersion(asset_id=model.id, version="fixture", metadata_json={})
+            provider = ResourceProvider(name=uuid.uuid4().hex, kind="customer_ssh")
+            session.add_all([ver, provider])
+            await session.flush()
+            endpoint = TargetBinding(
+                model_version_id=ver.id,
+                remote_model="deepseek-flash",
+                base_url="https://fixture.invalid/v1",
+                credential_ref="fixture",
+            )
+            session.add_all(
+                [
+                    endpoint,
+                    SSHResourceBinding(
+                        id=node_id,
+                        binding_key=uuid.uuid4().hex,
+                        version=1,
+                        provider_id=provider.id,
+                        host="node.invalid",
+                        port=22,
+                        username="fixture",
+                        fingerprint="fixture",
+                        workdir="/tmp/fixture",
+                        auth_kind="key",
+                        credential_ref="fixture",
+                    ),
+                ]
+            )
+            await session.flush()
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            base = "/api/autoeval/v1/standard-inputs"
+            for revision in revisions:
+                raw = source.model_dump()
+                raw["revision"] = revision
+                imported = await client.post(
+                    base + "/import", json={"bundle": raw, "expected_sha256": digest(raw)}
+                )
+                assert imported.status_code == 201, imported.text
+            options = (
+                await client.get(
+                    "/api/autoeval/v1/planning/standard-configs",
+                    params={"target_id": str(endpoint.id), "dataset": "DeepSWE"},
+                )
+            )
+            assert options.status_code == 200, options.text
+            listed = options.json()["data"]
+            assert {row["revision"] for row in listed} == set(revisions)
+            for row in listed:
+                assert row["benchmark"] == "DeepSWE" and row["dataset"] == "DeepSWE"
+                assert row["has_standard_config"] is True
+                assert row["version_name"] in {"r1-tag", "r2-tag"}
+            selected = next(row for row in listed if row["revision"] == revisions[0])
+            body = {
+                "target_id": str(endpoint.id),
+                "datasets": ["DeepSWE"],
+                "resource_ids": [str(node_id)],
+                "input_ids": {"DeepSWE": selected["input_id"]},
+            }
+            configured = await client.post(
+                "/api/autoeval/v1/planning/batch-configure", json=body
+            )
+            assert configured.status_code == 200, configured.text
+            item = configured.json()["data"][0]
+            assert not item["blocking_reasons"], item
+            identifier = uuid.UUID(item["compilation_id"])
+            async with app.state.sessions() as session:
+                saved = await session.get(StandardInputCompilation, identifier)
+                assert saved.payload["source_revision"] == revisions[0]
+            missing = await client.post(
+                "/api/autoeval/v1/planning/batch-configure",
+                json={**body, "input_ids": {"DeepSWE": str(uuid.uuid4())}},
+            )
+            assert missing.json()["data"][0]["blocking_reasons"]
         await transaction.rollback()

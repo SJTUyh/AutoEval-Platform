@@ -21,7 +21,7 @@ from autoeval.planning.planning_transport import (
         ("agentx", "agentx"),
     ],
 )
-def test_template_requires_selected_node_to_offer_exact_tool_revision(tmp_path, subcommand, tool):
+def test_template_falls_back_within_tool_family(tmp_path, subcommand, tool):
     import json
 
     node = str(uuid4())
@@ -43,7 +43,9 @@ def test_template_requires_selected_node_to_offer_exact_tool_revision(tmp_path, 
     assert execution_template(settings, node, task)["image_id"] == image
     assert execution_template(settings, uuid4(), task) is None
     task["tool"]["revision"] = "different"
-    assert execution_template(settings, node, task) is None
+    fallback = execution_template(settings, node, task)
+    assert fallback["image_id"] == image
+    assert fallback["revision"] == "fixed"
     entries = json.loads(file.read_text())
     alternate = {**entries[node]["executors"][tool], "revision": "different", "image_id": "sha256:" + "2" * 64}
     entries[node]["executors"][f"{tool}@different"] = alternate
@@ -51,7 +53,9 @@ def test_template_requires_selected_node_to_offer_exact_tool_revision(tmp_path, 
     assert execution_template(settings, node, task)["image_id"] == alternate["image_id"]
     alternate["revision"] = "wrong"
     file.write_text(json.dumps(entries))
-    assert execution_template(settings, node, task) is None
+    selected = execution_template(settings, node, task)
+    assert selected["image_id"] == alternate["image_id"]
+    assert selected["revision"] == "wrong"
 
 
 def test_host_socket_only_selected_for_new_matching_deepswe_jobs(tmp_path):
@@ -71,6 +75,27 @@ def test_host_socket_only_selected_for_new_matching_deepswe_jobs(tmp_path):
     assert execution_template(settings, node, dict(task, execution_template=selected)) == selected
     for old in (dict(task, dataset="AutomationBench"), dict(task, execution_template=private)):
         assert "host_docker_helper" not in execution_template(settings, node, old)
+
+
+def test_host_socket_selected_when_tool_revision_differs(tmp_path):
+    import json
+
+    node = str(uuid4())
+    base = {"revision": "rev", "image_id": "sha256:" + "a" * 64}
+    private = dict(base, private_docker=True)
+    host = dict(base, host_docker_helper="/opt/autoeval/socket-helper")
+    path = tmp_path / "nodes.json"
+    path.write_text(json.dumps({node: {"executors": {"harbor": private, "deepswe_host_socket": host}}}))
+    settings = SimpleNamespace(planning_container_config=str(path))
+    task = {"dataset": "DeepSWE", "tool": {"revision": "other"}, "compilation": {"config": {}}}
+    selected = execution_template(settings, node, task)
+    assert selected["host_docker_helper"] == host["host_docker_helper"]
+    assert selected["revision"] == "rev"
+
+    host["host_docker_helper"] = "../unsafe-helper"
+    path.write_text(json.dumps({node: {"executors": {"harbor": private, "deepswe_host_socket": host}}}))
+    with pytest.raises(ValueError, match="Invalid host Docker helper"):
+        execution_template(settings, node, task)
 
 
 @pytest.mark.parametrize("target", ["/benchmark/ais_bench", "/opt", "/opt/venvs/harbor/bin"])

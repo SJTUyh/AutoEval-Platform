@@ -20,6 +20,18 @@ def test_one_click_preserves_manifest_and_ignores_previous_service(browser_page)
         if(path.endsWith('/auth/me')) data = {id:'user',role:'admin',login:'tester',display_name:'Tester',provider:'local'};
         if(path.endsWith('/target-bindings')) data = ['A','B'].map(id => ({
           id, model_id:id, remote_model:'deepseek-flash', service_name:'服务 '+id}));
+        if(path.endsWith('/planning/standard-configs')) {
+          const target = new URL(input, location.href).searchParams.get('target_id');
+          const mkStandard = (id, name, created) => ({input_id:id, revision:(id === 'std-a' ? 'a' : 'b').repeat(40),
+            version_name:name, source_model:'deepseek-flash', benchmark:'DeepSWE', dataset:'DeepSWE',
+            has_standard_config:true, created_at:created});
+          data = target === 'B' ? [mkStandard('std-b','2026-RP0-alpha4','2026-11-02T00:00:00Z')]
+            : [mkStandard('std-old','2026-RP0-alpha4','2026-10-01T00:00:00Z'),
+               mkStandard('std-a','2026-RP0-alpha5','2026-11-02T00:00:00Z'),
+               {input_id:'gpqa-std',revision:'c'.repeat(40),version_name:'2026-RP0-alpha5',
+                source_model:'deepseek-flash',benchmark:'GPQA_Diamond',dataset:'GPQA',
+                has_standard_config:true,created_at:'2026-11-02T00:00:00Z'}];
+        }
         if(path.endsWith('/planning/options')) data = {compilations:[
           mkConfig('old-a','A'),mkConfig('old-b','B'),...(configured?[mkConfig('ready','A')]:[])],
           curves:[],manifests:[{id:'full',dataset:'DeepSWE',scope:'full',sample_count:113,sha256:'113'},
@@ -45,11 +57,17 @@ def test_one_click_preserves_manifest_and_ignores_previous_service(browser_page)
     expect(manifest.locator("option:checked")).to_contain_text("113")
     button = page.get_by_role("button", name="一键配置", exact=True)
     button.click()
-    expect(config).to_have_value("ready")
-    expect(config.locator("option:checked")).to_have_text("2026-RP0-alpha5")
+    expect(config).to_have_value("std-a")
+    expect(config.locator("option:checked")).to_have_text("2026-RP0-alpha5 · deepseek-flash")
+    expect(page.get_by_label("GPQA 执行配置", exact=True)).to_have_value("gpqa-std")
     expect(manifest).to_have_value("full")
     expect(page.get_by_text("数据集目录", exact=True)).to_be_visible()
     assert set(page.evaluate("window.lastBatch.datasets")) == {"DeepSWE", "GPQA"}
+    # Switching one dataset recompiles only that dataset with an explicit input_id.
+    config.select_option("std-old")
+    page.wait_for_function("window.lastBatch.input_ids && window.lastBatch.input_ids.DeepSWE === 'std-old'")
+    assert page.evaluate("window.lastBatch.datasets") == ["DeepSWE"]
+    expect(page.get_by_label("GPQA 执行配置", exact=True)).to_have_value("gpqa-std")
     manifest.select_option("lite")
     button.click()
     expect(button).to_be_enabled()
@@ -60,7 +78,7 @@ def test_one_click_preserves_manifest_and_ignores_previous_service(browser_page)
     pick.click()
     page.get_by_text("服务 B", exact=True).click()
     page.evaluate("window.finishBatch()")
-    expect(config).to_have_value("old-b")
+    expect(config).to_have_value("std-b")
     expect(page.get_by_text("数据集目录", exact=True)).to_have_count(0)
 
 
@@ -205,6 +223,7 @@ def test_standard_preview_import_mapping_and_compilation_drawers(browser_page, w
           window.snapshots.unshift(data);
         } else if(p.includes('/standard-inputs/input-fixture')) data={...row,compilations:window.snapshots};
         else if(p.includes('/standard-inputs/filters')) data={revisions:[],models:[],datasets:[]};
+        else if(p.includes('/planning/standard-configs')) data=[{input_id:'input-fixture',revision:window.standardBundle.revision,version_name:'fixture',source_model:'fixture model',benchmark:'GPQA_Diamond',dataset:'GPQA',has_standard_config:true,created_at:'2026-11-01T00:00:00Z'}];
         else if(p.includes('/planning/options')) data={compilations:window.snapshots,manifests:[],curves:[]};
         else if(p.includes('/ssh-resources')) data=window.unified ? [{id:'node', binding_key:'fixture', shared_image:{version:'v1',tool_root:'/opt/aisbench'}, datasets:{GPQA:{mounts:[{source:'/host/gpqa',target:'/data'}]}}}] : ['fixture-a','fixture-a-old','fixture-b'].map(id=>({id,binding_key:id,host:(id==='fixture-a-old'?'fixture-a':id)+'.test',username:'runner',port:22}));
         else if(p.includes('/standard-inputs')) data=window.inputImported?[{...row,latest_compilation:window.snapshots[0]}]:[];
@@ -296,4 +315,4 @@ def test_standard_preview_import_mapping_and_compilation_drawers(browser_page, w
     if from_console:
         page.get_by_role("button", name="关闭配置标准").click()
         page.get_by_label("启用 GPQA").check()
-        expect(page.get_by_label("GPQA 执行配置")).to_have_value("ready")
+        expect(page.get_by_label("GPQA 执行配置")).to_have_value("input-fixture")

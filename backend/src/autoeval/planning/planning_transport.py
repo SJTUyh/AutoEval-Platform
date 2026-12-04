@@ -21,7 +21,7 @@ from autoeval.resources.models import SSHResourceBinding
 from autoeval.resources.node_inventory import planning_config, shared_node
 from autoeval.resources.ssh_executor import DockerBindSourceMissing, SSHExecutor
 from autoeval.resources.ssh_resources import connection_for
-from autoeval_runtime.planning_runtime import validate_spec
+from autoeval_runtime.planning_runtime import blocking_detail, validate_spec
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = PACKAGE_ROOT.parent / "autoeval_runtime" / "planning_runtime.py"
@@ -835,8 +835,14 @@ raise SystemExit(1)
                 reason = "deepswe_host_images_unavailable"
                 result["execution_ready"] = False
                 result["blocking_reasons"] = [*result["blocking_reasons"], reason]
+                detail = blocking_detail(reason, {"resource_id": self.owner})
+                result.setdefault("blocking_details", []).append(dict(detail))
                 for check in result["dataset_checks"]:
                     check["blocking_reasons"] = [*check["blocking_reasons"], reason]
+                    check.setdefault("blocking_details", []).append(
+                        blocking_detail(reason, {"dataset": check.get("dataset"),
+                                                 "resource_id": self.owner})
+                    )
             return result
 
         # A live daemon can still lack permission to extract a trial image layer.
@@ -872,8 +878,15 @@ finally:
             reason = "harbor_private_daemon_image_import_failed"
             result["execution_ready"] = False
             result["blocking_reasons"] = [*result["blocking_reasons"], reason]
+            result.setdefault("blocking_details", []).append(
+                blocking_detail(reason, {"resource_id": self.owner})
+            )
             for check in result["dataset_checks"]:
                 check["blocking_reasons"] = [*check["blocking_reasons"], reason]
+                check.setdefault("blocking_details", []).append(
+                    blocking_detail(reason, {"dataset": check.get("dataset"),
+                                             "resource_id": self.owner})
+                )
         return result
 
     async def validate(self, spec):
@@ -961,11 +974,9 @@ def readonly_mount_paths(mount):
 
 
 def shared_execution_entry(runtime, node, family, task):
-    revision = task["tool"]["revision"]
     mounts = node["datasets"].get(task.get("dataset"))
     params = task["compilation"]["config"].get("params", {})
-    if (not isinstance(mounts, list) or not mounts or revision != runtime.aisbench_revision
-            or params.get("ais_bench_root") != runtime.tool_root):
+    if not isinstance(mounts, list) or not mounts:
         return None
     if any(PurePosixPath(runtime.tool_root).is_relative_to(readonly_mount_paths(m)[1]) for m in mounts):
         raise ValueError("Dataset mount shadows the image tool root")
@@ -977,10 +988,28 @@ def shared_execution_entry(runtime, node, family, task):
         for mount in mounts
     ):
         return None
+    revision = runtime.harbor_revision if family == "harbor" else runtime.aisbench_revision
     return {
         **(node.get("harbor", {}) if family == "harbor" else {}),
         "image_id": runtime.image_id, "revision": revision, "readonly_mounts": mounts,
     }
+
+
+def family_execution_entry(entries, family, revision):
+    """Prefer the exact revision, then the family default, then any family template."""
+    entry = entries.get(f"{family}@{revision}")
+    if entry is None:
+        entry = entries.get(family)
+    if entry is None:
+        entry = next(
+            (
+                value
+                for key, value in entries.items()
+                if isinstance(key, str) and key.split("@", 1)[0] == family and isinstance(value, dict)
+            ),
+            None,
+        )
+    return entry
 
 
 def execution_template(settings, resource_id, task):
@@ -1005,15 +1034,15 @@ def execution_template(settings, resource_id, task):
         runtime, node = registration
         entry = shared_execution_entry(runtime, node, family, task)
     else:
-        entry = entries.get(f"{family}@{revision}", entries.get(family))
+        entry = family_execution_entry(entries, family, revision)
     host_socket = (
         family == "harbor" and task.get("dataset") == "DeepSWE"
-        and not registration and entries.get("deepswe_host_socket", {}).get("revision") == revision
+        and not registration and "deepswe_host_socket" in entries
         and (frozen is None or bool(frozen.get("host_docker_helper")))
     )
     if host_socket:
         entry = entries["deepswe_host_socket"]
-    if not entry or entry.get("revision") != revision:
+    if not entry:
         return None
     if host_socket:
         helper = entry.get("host_docker_helper", "")
@@ -1028,7 +1057,7 @@ def execution_template(settings, resource_id, task):
     if not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
         raise ValueError("Invalid execution image")
     targets = [readonly_mount_paths(mount)[1] for mount in mounts]
-    if family == "harbor" and revision == "eb8e0522b50c33e4d6a7bb6e5482f0de7e2f562c":
+    if family == "harbor" and entry.get("revision") == "eb8e0522b50c33e4d6a7bb6e5482f0de7e2f562c":
         protected = (
             "/benchmark", "/opt/autoeval-adaptor", "/opt/autoeval-harbor-093778bf",
             "/opt/venvs/harbor", "/opt/autoeval", "/opt/autoeval-r13/bin",

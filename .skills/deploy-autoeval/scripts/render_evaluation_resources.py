@@ -168,7 +168,15 @@ def build_binding(args):
         *checks,
     )
     if actual != args.revision:
-        raise ValueError(f"镜像工具提交 {actual} 与目标 Profile {args.revision} 不符")
+        if args.strict_revision:
+            raise ValueError(f"镜像工具提交 {actual} 与目标 Profile {args.revision} 不符")
+        print(
+            "warning: 镜像工具提交 "
+            f"{actual} 与目标 Profile {args.revision} 不同；模板记录实际提交，"
+            "平台预检只提示不阻塞",
+            file=sys.stderr,
+        )
+        template["revision"] = actual
     return {
         str(args.resource_id): {
             "container_id": anchor[0],
@@ -189,6 +197,11 @@ def main():
     cli.add_argument("--image-id", required=True, help="来自已核验发布清单或本次构建")
     cli.add_argument(
         "--revision", required=True, help="目标 Profile 中的 tool.revision"
+    )
+    cli.add_argument(
+        "--strict-revision",
+        action="store_true",
+        help="镜像实际提交与 --revision 不同时失败；默认只提示并记录实际提交",
     )
     cli.add_argument("--tool-root", default="/benchmark")
     cli.add_argument("--harbor-network-capacity", type=int)

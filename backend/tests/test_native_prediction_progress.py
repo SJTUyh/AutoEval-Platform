@@ -126,7 +126,8 @@ def test_runtime_publishes_observed_counts_and_archives_native_files_without_mod
 
     monkeypatch.setitem(sys.modules, "native_predictions", native_predictions)
     monkeypatch.setattr(runtime, "installed_revision", lambda _: runtime.ADAPTOR_REVISION)
-    monkeypatch.setattr(runtime, "verify_tool", lambda _: "fixture-revision")
+    monkeypatch.setattr(runtime, "package_available", lambda _: True)
+    monkeypatch.setattr(runtime, "tool_available", lambda _: ("fixture-revision", [], []))
     (tmp_path / "credential.json").write_text('{"value":"TEST-only"}')
     output = tmp_path / "output"
     seen = []

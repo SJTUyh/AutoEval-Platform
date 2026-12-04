@@ -102,7 +102,7 @@ save_cache public.ecr.aws/d3j8x8q7/swe-bench-202605:kh75679ajj3b8dtd7se3h7z0a183
 
 `scripts/render_evaluation_resources.py` 在**目标 Linux 执行节点**运行，需要 Python 3 和 Docker。一个 SSH 资源的 `executors` 每个工具家族只容纳一个镜像/提交。快照中 GPQA 和 MMMU-Pro 均属 `aisbench`，但工具提交不同；在同一主机登记两个不同 `binding_key` 的资源，各自生成一份。DeepSWE 与 AutomationBench 使用相同版本 Harbor 时可在同一项挂两套资源。脚本只生成一个新资源片段，不含凭据，也不会写配置或拉取镜像。
 
-1. 从已校验的镜像清单取目标执行镜像 ID。GPQA 使用 `autoeval/r13-aisbench:525ed17-locked`，MMMU-Pro 使用 `autoeval/r13-aisbench:031a793-locked`，Harbor 使用 `autoeval/harbor-runner:main-f4d0ea9` 或已在新节点校验的重建镜像。镜像内 `git -C /benchmark rev-parse HEAD` 必须与目标 Profile 的完整 `tool.revision` 一致；在同一镜像和执行账号下比较 `sha256sum /benchmark/<scorer_reference>` 与 `scorer_sha256`。
+1. 从已校验的镜像清单取目标执行镜像 ID。GPQA 使用 `autoeval/r13-aisbench:525ed17-locked`，MMMU-Pro 使用 `autoeval/r13-aisbench:031a793-locked`，Harbor 使用 `autoeval/harbor-runner:main-f4d0ea9` 或已在新节点校验的重建镜像。镜像内 `git -C /benchmark rev-parse HEAD` 建议与目标 Profile 的完整 `tool.revision` 一致；在同一镜像和执行账号下比较 `sha256sum /benchmark/<scorer_reference>` 与 `scorer_sha256`。2026-12 起平台不再因版本或评分文件哈希不同而阻塞，差异只作为提示；正式验收仍建议固定并记录这些值。
 2. 准备此节点上常驻的规划容器，使用包含 Python、固定适配器及规划依赖的发布镜像，命名为本目标独有的 `ANCHOR_NAME`。首次安装且镜像包含这些依赖时可用下面的独立容器。重用已有容器时先检查运行状态和镜像 ID。锚定的规划容器与平台为每个测评创建的分片分别校验。
 
 ~~~bash
@@ -124,9 +124,9 @@ python3 "$REPO/.skills/deploy-autoeval/scripts/render_evaluation_resources.py" \
   --revision "$PROFILE_REVISION" --image-id "$EXEC_IMAGE_ID" > "$fragments/$SSH_ID.json"
 ~~~
 
-脚本从当前 Docker 引擎读取规划容器完整 `Id` 和 `Image`，用禁网临时容器按分片身份打开只读数据、缓存和依赖，核对镜像里的实际 Git 提交。出现 PermissionError 时先检查数据目录能否遍历、挂载文件是否对容器用户可读。复制**成功生成且非空**的片段到平台受保护的发布目录。多节点使用不同文件名；在目标平台合并并拒绝重复 UUID。例如首次部署在新目录中执行 `jq -es 'if ([.[]|keys[]] | length == (unique|length)) then add else error("duplicate resource UUID") end' fragments/*.json > planning-containers.json`。升级时纳入应保留的既有资源，备份原配置；原地换镜像先处理对应在途任务。受保护文件提供给 API、planning worker 和 planning-execution worker。为实际消费配置的每个容器设置相同的 `AE_PLANNING_CONTAINER_CONFIG` **容器内文件路径**、只读挂载、可读权限；用 `sha256sum` 比较容器内文件摘要。随发布重建/重载消费进程。缺模板、路径不存在、Git/scorer 不符时，修正目标资源并重新预检。
+脚本从当前 Docker 引擎读取规划容器完整 `Id` 和 `Image`，用禁网临时容器按分片身份打开只读数据、缓存和依赖，核对镜像里的实际 Git 提交。出现 PermissionError 时先检查数据目录能否遍历、挂载文件是否对容器用户可读。复制**成功生成且非空**的片段到平台受保护的发布目录。多节点使用不同文件名；在目标平台合并并拒绝重复 UUID。例如首次部署在新目录中执行 `jq -es 'if ([.[]|keys[]] | length == (unique|length)) then add else error("duplicate resource UUID") end' fragments/*.json > planning-containers.json`。升级时纳入应保留的既有资源，备份原配置；原地换镜像先处理对应在途任务。受保护文件提供给 API、planning worker 和 planning-execution worker。为实际消费配置的每个容器设置相同的 `AE_PLANNING_CONTAINER_CONFIG` **容器内文件路径**、只读挂载、可读权限；用 `sha256sum` 比较容器内文件摘要。随发布重建/重载消费进程。缺模板、路径不存在、镜像或挂载不可用时，修正目标资源并重新预检。Git/scorer 与 Profile 不同时默认只提示并使用实际提交；正式验收可加 `--strict-revision` 强制要求一致。
 
-## 4. 验证版本固定的远程运行时
+## 4. 验证远程运行时与版本记录
 
 平台侧参照 `backend/src/autoeval/planning/planning_transport.py`。发布容器须能读取 `runtime_files()` 使用的源码和相对位置的 `tool-locks/planner-package.json`；对只安装 wheel 的镜像实际执行下面的读取及哈希核验。规划包由同版后端按 `backend/uv.lock` 安装，`PlanningRemoteContainer` 通过 SSH 在容器里写入控制脚本、已核验的 Planner 包及其发行元数据，逐文件读回哈希。目标机仅安装宿主 Python 不会给分片安装 AISBench、Adaptor、Harbor 及其依赖。适配器须已在执行镜像或明确的只读依赖目录内，`python3`、`autoeval-adaptor` 和所选 `python_executable` 必须能加载它。
 
@@ -135,16 +135,22 @@ python3 "$REPO/.skills/deploy-autoeval/scripts/render_evaluation_resources.py" \
 ~~~bash
 python - <<'PY'
 from autoeval.planning.planning_transport import execution_template, runtime_files
-from autoeval_runtime.planning_runtime import PLANNER_REVISION, installed_revision
+from autoeval_runtime.planning_runtime import (
+    PLANNER_REVISION,
+    installed_revision,
+    package_available,
+)
 files = runtime_files()
 assert files["planning_runtime.py"] and files["planner-package.json"]
-assert installed_revision("autoeval-task-planner") == PLANNER_REVISION
+assert package_available("autoeval-task-planner")
+print("Planner 实际版本:", installed_revision("autoeval-task-planner") or "未知")
+print("Planner 预期版本:", PLANNER_REVISION)
 assert callable(execution_template)
-print("控制脚本、锁文件和固定 Planner 可用")
+print("控制脚本、锁文件和 Planner 可用")
 PY
 ~~~
 
-在执行节点对所选 `EXEC_IMAGE_ID` 运行，使用与平台一致的 `python3`。Harbor 另用 `/acceptance/runtime/bin/python`（本快照的兼容入口）或实际编译的解释器导入 `harbor.models.job.config`。发现 `/home/<旧账户>/…`、可执行文件依赖写入运行容器的临时目录、缺 `direct_url.json` 或 `git … HEAD` 不符时，使用同版离线 wheelhouse/固定 Git checkout 在发行镜像中安装依赖，保留真实来源记录，再执行模板检查。
+在执行节点对所选 `EXEC_IMAGE_ID` 运行，使用与平台一致的 `python3`。Harbor 另用 `/acceptance/runtime/bin/python`（本快照的兼容入口）或实际编译的解释器导入 `harbor.models.job.config`。发现 `/home/<旧账户>/…`、可执行文件依赖写入运行容器的临时目录、缺 `direct_url.json` 时，使用同版离线 wheelhouse/固定 Git checkout 在发行镜像中安装依赖，保留真实来源记录，再执行模板检查。`git … HEAD` 与记录不同只作为提示，不再阻塞执行；正式验收仍建议固定并记录实际版本。
 
 ~~~bash
 docker run --rm --pull=never --network none --entrypoint sh "$EXEC_IMAGE_ID" -ec '
@@ -186,7 +192,7 @@ python "$s/compile_evaluation_input.py" "${platform[@]}" --file "$KIT/startup-in
 MMMU-Pro 使用同一 datasets-dir 并选择 `--dataset MMMU-Pro`。DeepSWE 和 AutomationBench 用 `--task-path` 替换 `--datasets-dir`，值分别为本手册列出的两个容器内任务路径。各保留自己的 `compilation_id`。
 
 1. 在“测评配置”选择目标标准输入、模型资产和属于其版本的服务绑定。`POST /standard-inputs/{input_id}/compile` 使用目标 `model_id,target_id`、匹配 Adaptor 的 `adaptor_revision`，`tool_root=/benchmark`。准确率配置 `datasets_dir=/benchmark/ais_bench/datasets`，启用逐样本评分的 `dump_eval_details`；Harbor 配置 `task_path` 为表中容器任务路径，核对 Agent、`python_executable` 和 `n_attempts`。检查标准锁字段与工具、评分契约，选择此版本支持的 `input_policy` 和 `execution`。标准缺 `benchmark_config.json` 时，使用支持补全的策略和新 `template_version`，提供带非空 `params` 的启动模板，保留平台生成的服务与作业目录字段；切换配置后要求 `input_ready=true` 且 `blocking_reasons=[]`。通过 `GET /planning/options` 取得与编译摘要匹配的 `compilations[].id` 作为 `compilation_id`，它与 `sha256` 是不同字段。
-2. 在任务页面选择新 SSH 资源及目标服务，挑刚冻结的 Lite 清单。对完全相同的 `target_id,resource_id,resource_ids,tasks` 运行 `POST /planning/resources/preflight`，其中任务含 `task_id,dataset,manifest_id,compilation_id`。以 `GET /planning/plans/{job_id}` 读作业；需作业完成、`execution_ready=true`、所选数据集均受支持、`blocking_reasons` 为空。逐项核对预期与实际版本、评分文件、路径和分片镜像。看到 `dataset_not_validated` 保留首次实跑待验状态；不在环境变量中预标已经验收。镜像/资源/模板/清单变化或预检过期后重做。
+2. 在任务页面选择新 SSH 资源及目标服务，挑刚冻结的 Lite 清单。对完全相同的 `target_id,resource_id,resource_ids,tasks` 运行 `POST /planning/resources/preflight`，其中任务含 `task_id,dataset,manifest_id,compilation_id`。以 `GET /planning/plans/{job_id}` 读作业；需作业完成、`execution_ready=true`、所选数据集均受支持、`blocking_reasons` 为空。`warnings` 中的版本或评分文件哈希差异不阻塞执行，但应逐项记录实际版本、评分文件、路径和分片镜像。看到 `dataset_not_validated` 保留首次实跑待验状态；不在环境变量中预标已经验收。镜像/资源/模板/清单变化或预检过期后重做。
 3. 最小真实验收选择 GPQA 的一个连续样本，`concurrency=1`、`dataset_concurrency=1`，确认尝试次数 1、已批准的模型、输出上限、请求重试行为和费用策略。用户明确不限额时，记录授权引用；指定额度时，在账本或供应商处落实后再提交。启用请求级预算时，目标账号、价格、凭据与截止时间必须有效，`AE_ENFORCE_TASK_BUDGET` 开启，`AE_BILLING_EXECUTION_CONFIG` 和预算代理路由须可从执行容器访问，`ignore_budget=false`。平台读取 `AE_EVALUATION_ORIGIN=real`。记录本次唯一 `Idempotency-Key`，在任务确认页面提交一次（`POST /evaluation-tasks`）。记录 `run_id`；响应丢失时先按原任务、原键及账务查证，不能用新键再发。
 4. `GET /evaluation-tasks/{run_id}` 跟踪分发、真实分片及终态，`GET /evaluation-tasks/{run_id}/report` 或报告页核对同一运行、样本 ID、原生判分、证据归档与当前报告。按对象引用从持久化 S3 回读并核对摘要；记录预算/上游请求观测，不记录密钥或题目正文。一个选错答案但原生正确判为 0 的案例也能验证执行链路。逐数据集登记所测范围；仅预检、固定产物、结果未知、未给目标或预算的均保留对应状态，不能据此宣布四项真实评分通过。
 
