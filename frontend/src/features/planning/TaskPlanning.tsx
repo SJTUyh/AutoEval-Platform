@@ -462,7 +462,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       if (!standard) return false;
       const compilation = options.compilations.find(c => c.id === selection[dataset]?.compilation);
       const bound = compilation?.runtime_config?.resource_ids;
-      const needsCompile = !compilation || !Array.isArray(bound) || !bound.includes(resource);
+      const needsCompile = !compilation || compilation.runtime_config?.execution !== "docker" || !Array.isArray(bound) || !bound.includes(resource);
       return needsCompile && !autoCompiled.current.has(`${target}|${resource}|${dataset}|${standard}`);
     });
     if (!pending.length) return;
@@ -492,7 +492,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       // target, dataset and server are known; this effect only reuses an existing compatible snapshot.
       if (selection[dataset]?.standard) continue;
       const standard = latestStandard(dataset)?.input_id || "";
-      const candidates = options.compilations.filter(c => c.target_id === target && c.input_ready && c.dataset === dataset && (!Array.isArray(c.runtime_config?.resource_ids) || (c.runtime_config.resource_ids as string[]).some(id => resources.rows.some(r => r.id === id))));
+      const candidates = options.compilations.filter(c => c.target_id === target && c.input_ready && c.dataset === dataset && c.runtime_config?.execution === "docker" && (!Array.isArray(c.runtime_config?.resource_ids) || (c.runtime_config.resource_ids as string[]).some(id => resources.rows.some(r => r.id === id))));
       const current = candidates.find(c => c.id === selection[dataset]?.compilation);
       const chosen = current ?? candidates[0];
       if (!chosen) {

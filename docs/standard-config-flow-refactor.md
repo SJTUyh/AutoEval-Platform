@@ -31,6 +31,7 @@
 
 - 已选择服务器时，编译使用该服务器登记的镜像源码目录和数据集挂载目标。
 - 标准锁定的 `ais_bench_root`、`datasets_dir`、`path`、`execution` 与服务器值不同时，以服务器值为准，并在现有 `overrides` / `field_sources` 中记录；对应键从 `locked_fields` 移除。
+- 自动解析时优先使用最新的 Docker 执行快照；历史 local 或其他执行模式不参与自动选择，需要时在配置详情手动选择。
 - 未选择服务器时，保持原有从已登记资源/历史绑定推导路径的行为。
 - 其他标准锁定字段、`model_overrides`、`extra_cli_args`、端点、容器名和凭据注入仍不可覆盖。
 

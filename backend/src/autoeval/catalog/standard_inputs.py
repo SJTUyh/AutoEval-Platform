@@ -852,6 +852,7 @@ async def resolve_environment(session, row, body, request, registered=None, *, a
             StandardInputCompilation.payload["runtime_config"].has_key("resource_ids"),
             StandardInputCompilation.id.notin_(request.app.state.settings.archived_compilation_ids),
         )
+        .order_by(StandardInputCompilation.created_at.desc(), StandardInputCompilation.id.desc())
     )
     return repository_environment(
         row.payload, body, request.app.state.settings, registered, history, automatic=automatic
