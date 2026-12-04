@@ -166,6 +166,21 @@ def test_harbor_compilation_allows_model_hostname(hosts, expected):
     assert result["config"]["params"]["extra_allowed_hosts"] == expected
 
 
+@pytest.mark.parametrize(
+    ("base_url", "expected"),
+    [
+        ("http://10.10.22.22:1234/v1", ["10.10.22.22"]),
+        ("https://api.deepseek.com/v1", ["api.deepseek.com"]),
+    ],
+)
+def test_execution_config_allowlist_follows_registered_target(base_url, expected):
+    entry = next(row for row in discover(bundle()) if row["benchmark"] == "DeepSWE")
+    endpoint = target()
+    endpoint.base_url = base_url
+    result = compile_config(entry, CompileInput(), endpoint)
+    assert result["config"]["params"]["extra_allowed_hosts"] == expected
+
+
 @pytest.mark.parametrize("index", range(6))
 def test_missing_startup_requires_platform_template(index):
     entry = discover(bundle())[index]
