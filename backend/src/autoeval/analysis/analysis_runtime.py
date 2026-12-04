@@ -5,7 +5,7 @@ import sys
 
 import httpx
 
-from autoeval.resources.targets import validate_url
+from autoeval.resources.targets import local_registration_url, validate_url
 
 
 def analyze(payload, *, transport=None):
@@ -19,6 +19,8 @@ def analyze(payload, *, transport=None):
                 or not parsed.path.startswith('/runs/') or not parsed.path.endswith('/v1')):
             raise ValueError('Invalid private budget proxy')
         base = payload['base_url'].rstrip('/')
+    elif payload.get("local"):
+        base = local_registration_url(payload["base_url"])
     else:
         base = validate_url(payload["base_url"], payload["allowed_hosts"])
     maximum = payload["max_tokens"]

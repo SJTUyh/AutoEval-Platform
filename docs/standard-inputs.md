@@ -1,6 +1,6 @@
 # 标准仓输入接入
 
-编译 DeepSWE、AutomationBench 的 Harbor 配置时，平台从模型目标的 `api_base` 提取主机名或 IP，并追加到 `params.extra_allowed_hosts`。已有条目保留，主机名忽略大小写去重。标准仓锁定该列表时，若缺少目标主机，编译会报告冲突。启用预算网关时，执行副本将原模型主机替换为网关主机。
+编译 DeepSWE、AutomationBench 的 Harbor 配置时，平台从模型目标的 `api_base` 提取主机名或 IP，并追加到 `params.extra_allowed_hosts`。已有条目保留，主机名忽略大小写去重。标准仓锁定该列表时，若缺少目标主机，编译会报告冲突。启用预算网关时，执行副本将原模型主机替换为网关主机。注册后的目标在提交和执行时自动使用自身主机作为有效 allow_hosts；`AE_ALLOWED_MODEL_HOSTS` 仅限制官方 API 注册，不再作为执行门槛。
 
 更新：新版默认输入契约已升级为适配器 `955089a`，Docker 参数移至 `runtime_config`，不再生成 `--no-template`；下文旧版本说明保留为历史输入契约参考。统一输出新增能力及尚未开放的远程执行边界见[新版接入说明](./unified-output-integration.md)。
 

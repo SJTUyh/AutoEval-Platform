@@ -17,7 +17,7 @@ from autoeval.evaluation.workflows import ISOLATED_DATASET_QUEUE
 from autoeval.infrastructure.models import EvaluationRun, Outbox, RunSnapshot
 from autoeval.planning.artifacts import current_preflight
 from autoeval.resources.models import TargetBinding
-from autoeval.resources.targets import validate_url
+from autoeval.resources.targets import validate_target_url
 
 
 async def replay_legacy_submission(request, key, request_hash):
@@ -107,7 +107,7 @@ async def create_run(session, settings, body, execution_plan_id, key, actor="loc
         ):
             raise HTTPException(409, "Selected sample range conflicts with standard locks")
     target = await session.get(TargetBinding, body.target_id)
-    validate_url(target.base_url, settings.allowed_model_hosts)
+    validate_target_url(target, settings)
     run = EvaluationRun(
         trigger_scope="local-operator:orchestration",
         idempotency_key=key,

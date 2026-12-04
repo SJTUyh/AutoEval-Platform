@@ -25,7 +25,7 @@ from autoeval.reporting.case_history import (
 )
 from autoeval.resources import ResourceBinding, inspect_executor
 from autoeval.resources.models import TargetBinding
-from autoeval.resources.targets import validate_url
+from autoeval.resources.targets import validate_target_url
 
 FIXTURE = {"question": "What is 2 + 2?", "A": "4", "B": "3", "C": "2", "D": "1", "answer": "A"}
 
@@ -60,7 +60,7 @@ async def run_smoke(target_id, resource_id):
             resource = await session.get(ResourceBinding, resource_id)
             if target is None or resource is None:
                 raise ValueError("Registered target and resource required")
-            validate_url(target.base_url, settings.allowed_model_hosts)
+            validate_target_url(target, settings)
             if (
                 target.base_url.rstrip("/") != "https://api.deepseek.com"
                 or target.remote_model != "deepseek-flash"

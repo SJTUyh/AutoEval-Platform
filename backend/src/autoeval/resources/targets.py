@@ -31,8 +31,9 @@ ServiceKind = Literal["local", "official"]
 
 
 def service_kind(target):
-    if target.service_kind:
-        return target.service_kind
+    kind = getattr(target, "service_kind", None)
+    if kind:
+        return kind
     if urlsplit(target.base_url).hostname == "api.deepseek.com":
         return "official"
     return None
@@ -60,6 +61,21 @@ def validate_url(url: str, allowed_hosts: list[str]) -> str:
     ):
         raise ValueError("Only explicitly allowed HTTPS model endpoints are accepted")
     return url.rstrip("/")
+
+
+def target_allowed_hosts(target, settings) -> list[str]:
+    """The registered target host is always part of its own effective allowlist."""
+    hosts = list(settings.allowed_model_hosts)
+    host = urlsplit(target.base_url).hostname
+    if host and host not in hosts:
+        hosts.append(host)
+    return hosts
+
+
+def validate_target_url(target, settings) -> str:
+    if service_kind(target) == "local":
+        return local_registration_url(target.base_url)
+    return validate_url(target.base_url, target_allowed_hosts(target, settings))
 
 
 def local_registration_url(url: str) -> str:
@@ -186,7 +202,7 @@ async def check_connection(target_id: uuid.UUID, request: Request, body: ModelCo
             resource_id = body.ssh_resource_id if body else None
             if service_kind(target) == "local" and resource_id is None:
                 raise HTTPException(409, "本地模型服务由测评执行环境访问，平台不发起连接检测")
-            validate_url(target.base_url, settings.allowed_model_hosts)
+            validate_target_url(target, settings)
             try:
                 key = FileSecretStore(settings.secret_store_path).model_key(target.credential_ref)
                 if resource_id is not None:

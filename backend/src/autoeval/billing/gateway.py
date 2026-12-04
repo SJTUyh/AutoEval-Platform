@@ -22,7 +22,7 @@ from autoeval.infrastructure.db import create_database
 from autoeval.infrastructure.models import EvaluationRun
 from autoeval.infrastructure.secrets import FileSecretStore
 from autoeval.resources.models import TargetBinding
-from autoeval.resources.targets import validate_url
+from autoeval.resources.targets import validate_target_url
 
 
 async def forward_once(request, client, url, key, body):
@@ -159,7 +159,7 @@ def create_gateway(config_path):
                 raise HTTPException(403, "model_or_budget_mismatch")
             rates, base, credential_ref = (
                 {**price.rates, "price_id": str(price.id), "source_sha256": price.source_sha256},
-                validate_url(target.base_url, settings.allowed_model_hosts),
+                validate_target_url(target, settings),
                 target.credential_ref,
             )
         request_key = hashlib.sha256(
