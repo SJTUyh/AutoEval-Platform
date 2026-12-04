@@ -410,6 +410,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const [configFeedback, setConfigFeedback] = useState<Record<string, string>>({});
   const [configError, setConfigError] = useState("");
   const configGeneration = useRef(0);
+  const autoCompiled = useRef(new Set<string>());
   const configContext = JSON.stringify([target, enabled, manualNodeSelection.current ? resourceIds : []]);
   useEffect(() => {
     setConfiguring(false); setConfigFeedback({}); setConfigError("");
@@ -418,6 +419,10 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const compileSelection = async (datasetsToConfigure: string[], inputIds?: Record<string, string>) => {
     if (!target || !datasetsToConfigure.length) return;
     const generation = ++configGeneration.current;
+    for (const dataset of datasetsToConfigure) {
+      const standard = inputIds?.[dataset] ?? latestStandard(dataset)?.input_id ?? "";
+      if (standard) autoCompiled.current.add(`${target}|${resource}|${dataset}|${standard}`);
+    }
     setConfiguring(true); setConfigError(""); setConfigFeedback({});
     try {
       const body: { target_id: string; datasets: string[]; resource_ids: string[]; input_ids?: Record<string, string> } = {
@@ -450,6 +455,22 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     }
   };
   const configureDatasets = () => compileSelection(enabled);
+  useEffect(() => {
+    if (!target || !resource || configuring) return;
+    const pending = enabled.filter(dataset => {
+      const standard = selection[dataset]?.standard;
+      if (!standard) return false;
+      const compilation = options.compilations.find(c => c.id === selection[dataset]?.compilation);
+      const bound = compilation?.runtime_config?.resource_ids;
+      const needsCompile = !compilation || !Array.isArray(bound) || !bound.includes(resource);
+      return needsCompile && !autoCompiled.current.has(`${target}|${resource}|${dataset}|${standard}`);
+    });
+    if (!pending.length) return;
+    for (const dataset of pending) {
+      autoCompiled.current.add(`${target}|${resource}|${dataset}|${selection[dataset].standard}`);
+    }
+    void compileSelection(pending, Object.fromEntries(pending.map(dataset => [dataset, selection[dataset].standard])));
+  }, [target, resource, enabled, selection, options.compilations, configuring]);
   const allDatasetsEnabled = datasets.every(dataset => enabled.includes(dataset));
   const toggleAllDatasets = () => {
     for (const dataset of datasets) {
@@ -467,8 +488,8 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     const next = { ...selection };
     const boundIds = new Set(resourceIds);
     for (const dataset of enabled) {
-      // A chosen standard version owns this row: never auto-pick a stale compilation over it.
-      // Users get an explicit compilation only via 一键配置 or by switching the standard version.
+      // A chosen standard version owns this row. Compilation is generated automatically once
+      // target, dataset and server are known; this effect only reuses an existing compatible snapshot.
       if (selection[dataset]?.standard) continue;
       const standard = latestStandard(dataset)?.input_id || "";
       const candidates = options.compilations.filter(c => c.target_id === target && c.input_ready && c.dataset === dataset && (!Array.isArray(c.runtime_config?.resource_ids) || (c.runtime_config.resource_ids as string[]).some(id => resources.rows.some(r => r.id === id))));
@@ -512,8 +533,9 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       ? "环境检查已取消，请重新检查。" : "请检查节点连接和后台任务状态后重新检查。");
   const configMessage = Object.values(configFeedback).filter(Boolean).join("；");
   const missingInput = !target ? "请选择模型服务" : !enabled.length ? "请启用至少一个数据集"
-    : incomplete ? (configMessage || `请补全 ${enabled.filter(d => !selection[d]?.compilation || !selection[d]?.manifest).join("、")} 的配置或样本范围；可点击“一键配置”查看具体原因`)
-    : !resource ? "请选择 SSH 节点" : "";
+    : !resource ? "请选择 SSH 节点"
+    : incomplete ? (configMessage || `请补全 ${enabled.filter(d => !selection[d]?.compilation || !selection[d]?.manifest).join("、")} 的配置或样本范围`)
+    : "";
   const blocker = missingInput || checkError || (checkExpired ? "环境检查已过期，请重新检查。" : blocked ? failureReason : "");
   function revealBlocker() {
     const details = checkDetails.current;
@@ -583,7 +605,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     <div className="console-section-heading planning-dataset-heading">
       <h2 className="console-step-title">2. 数据集与样本范围</h2>
       <div className="inline" role="group" aria-label="数据集配置操作">
-        <button type="button" className="primary" disabled={!target || !enabled.length || configuring} onClick={() => void configureDatasets()}>{configuring ? "正在配置…" : "一键配置"}</button>
+        <button type="button" className="primary" disabled={!target || !enabled.length || configuring} title="按最新标准重新生成所有已启用数据集的执行配置" onClick={() => void configureDatasets()}>{configuring ? "正在配置…" : "重新生成全部"}</button>
         <ManagementDrawer title="执行配置列表">
           <section className="config-list"><div className="config-list-toolbar"><ManagementDrawer title="新增执行配置" onDismiss={() => void action(refresh)}>{standardInputs}</ManagementDrawer></div>
           {listedConfigs.length ? <div className="table-wrap"><table>
@@ -598,7 +620,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
         </ManagementDrawer>
       </div>
     </div>
-    <p className="muted">勾选数据集后，点击「一键配置」即可按最新导入的标准生成执行配置。也可直接选择已有配置和样本范围。</p>
+    <p className="muted">勾选数据集并选择服务器后，平台会自动按最新标准生成执行配置；需要全部切换到最新标准时可使用「重新生成全部」。</p>
     {configError && <p role="alert">{configError}</p>}
     {standardError && <p role="alert">{standardError}</p>}
     <div className="dataset-select-all-mobile">{selectAllButton}</div>
@@ -625,7 +647,6 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
             options={standards.map(config => ({ id: config.input_id, label: `${config.version_name} · ${config.source_model}${(versionCounts.get(config.version_name) || 0) > 1 ? ` · ${config.revision.slice(0, 8)}` : ""}` }))}
             onChange={standard => {
               setSelection(rows => ({ ...rows, [d]: { standard, compilation: "", manifest: standard ? rows[d]?.manifest || "" : "" } }));
-              if (standard) void compileSelection([d], { [d]: standard });
             }} />
           {active && configFeedback[d] && <small role="status">{configFeedback[d]}</small>}
           {active && planned && <small>{hostNames.get(planned.assigned_resource_id)} · {planned.execution_mode}

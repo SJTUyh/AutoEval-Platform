@@ -177,8 +177,8 @@ def test_planning_duration_apply_and_stale_input_invalidation():
         panel.get_by_role("checkbox", name="启用 GPQA", exact=True).check()
         panel.get_by_label("GPQA 执行配置").select_option("standard")
         panel.get_by_label("GPQA 样本范围").select_option("manifest")
-        # One-click configuration must not pin a revision; the backend picks the newest standard.
-        panel.get_by_role("button", name="一键配置", exact=True).click()
+        # Bulk refresh must not pin a revision; the backend picks the newest standard.
+        panel.get_by_role("button", name="重新生成全部", exact=True).click()
         panel.get_by_text("已选用 2026-RP0", exact=True).wait_for()
         # No curve or probe is necessary to submit the current configuration.
         panel.get_by_role("button", name="环境检查").click()
