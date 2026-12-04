@@ -1,9 +1,10 @@
 """Create console configurations from already imported, versioned standards."""
 
 import uuid
-from typing import Literal
+from datetime import datetime
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import Field
 from sqlalchemy import select
 
@@ -36,6 +37,7 @@ class ConfigureSelection(Strict):
     datasets: list[DatasetName] = Field(min_length=1, max_length=4)
     resource_ids: list[uuid.UUID] = Field(default_factory=list, max_length=16)
     revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
+    input_ids: dict[DatasetName, uuid.UUID] | None = None
 
 
 class ConfiguredDataset(Strict):
@@ -43,6 +45,17 @@ class ConfiguredDataset(Strict):
     compilation_id: uuid.UUID | None = None
     display_name: str | None = None
     blocking_reasons: list[str] = Field(default_factory=list)
+
+
+class StandardConfigOption(Strict):
+    input_id: uuid.UUID
+    revision: str
+    version_name: str
+    source_model: str
+    benchmark: str
+    dataset: str | None
+    has_standard_config: bool
+    created_at: datetime
 
 
 def matching_inputs(rows, model, target):
@@ -55,6 +68,59 @@ def matching_inputs(rows, model, target):
         if matches:
             return [row[0] for row in matches]
     return []
+
+
+@router.get("/standard-configs", response_model=Envelope[list[StandardConfigOption]])
+async def standard_configs(
+    request: Request,
+    target_id: uuid.UUID,
+    dataset: Annotated[list[DatasetName] | None, Query()] = None,
+):
+    tags = await cached_repository_tags(request.app.state)
+    async with request.app.state.sessions() as session:
+        target = await session.get(TargetBinding, target_id)
+        model = (
+            await session.scalar(
+                select(Asset)
+                .join(AssetVersion)
+                .where(Asset.kind == "model", AssetVersion.id == target.model_version_id)
+            )
+            if target
+            else None
+        )
+        if not model or target.archived:
+            raise HTTPException(422, "请选择已登记且可用的模型服务")
+        rows = (
+            await session.execute(
+                select(StandardInputVersion, directory_model_expression())
+                .where(
+                    StandardInputVersion.repository == STANDARD_REPO,
+                    ~StandardInputVersion.source_model.startswith("TEST-"),
+                )
+                .order_by(StandardInputVersion.created_at.desc(), StandardInputVersion.id.desc())
+            )
+        ).all()
+        selected = set(dataset) if dataset else None
+        result = []
+        for row in matching_inputs(rows, model, target):
+            mapped = BENCHMARKS.get(row.benchmark, (None,))[0]
+            if selected is not None and mapped not in selected:
+                continue
+            result.append(
+                StandardConfigOption(
+                    input_id=row.id,
+                    revision=row.revision,
+                    version_name=version_name(tags, row.revision),
+                    source_model=row.source_model,
+                    benchmark=row.benchmark,
+                    dataset=mapped,
+                    has_standard_config=bool(
+                        (row.payload.get("files") or {}).get("standard_config.json")
+                    ),
+                    created_at=row.created_at,
+                )
+            )
+        return envelope(result, request)
 
 
 @router.post("/batch-configure", response_model=Envelope[list[ConfiguredDataset]])
@@ -90,15 +156,32 @@ async def configure_selection(body: ConfigureSelection, request: Request):
         for dataset in sorted(set(body.datasets)):
             item = ConfiguredDataset(dataset=dataset)
             selections[dataset] = item
-            inputs = [row for row in matches if BENCHMARKS.get(row.benchmark, (None,))[0] == dataset]
-            if len(inputs) != 1:
-                item.blocking_reasons = [
-                    "所选标准版本没有该模型的数据集配置"
-                    if not inputs
-                    else "所选标准版本有多个匹配项，请在配置标准中选择"
+            selected_input = (body.input_ids or {}).get(dataset)
+            if selected_input is not None:
+                row = await session.get(StandardInputVersion, selected_input)
+                mapped = BENCHMARKS.get(row.benchmark, (None,))[0] if row else None
+                if (
+                    row is None
+                    or row.repository != STANDARD_REPO
+                    or row.source_model.startswith("TEST-")
+                    or mapped != dataset
+                ):
+                    item.blocking_reasons = ["所选标准输入不适用于该数据集"]
+                    continue
+            else:
+                inputs = [
+                    match
+                    for match in matches
+                    if BENCHMARKS.get(match.benchmark, (None,))[0] == dataset
                 ]
-                continue
-            row = inputs[0]
+                if len(inputs) != 1:
+                    item.blocking_reasons = [
+                        "所选标准版本没有该模型的数据集配置"
+                        if not inputs
+                        else "所选标准版本有多个匹配项，请在配置标准中选择"
+                    ]
+                    continue
+                row = inputs[0]
             if not (row.payload.get("files") or {}).get("standard_config.json"):
                 item.blocking_reasons = ["此记录缺少标准参数原文，请同步标准版本"]
                 continue

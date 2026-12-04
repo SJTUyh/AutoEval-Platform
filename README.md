@@ -192,5 +192,6 @@ npm run dev
 ## 文档导航
 
 - 开发与验证：[贡献指南](AGENTS.md) · [后端说明](backend/README.md) · [浏览器回归](backend/tests/browser_checks/README.md)
+- 配置流程：[标准配置与服务器校验重构](docs/standard-config-flow-refactor.md) · [标准输入](docs/standard-inputs.md) · [任务规划](docs/task-planning.md)
 - 工具与证据：[AISBench](docs/aisbench-integration.md) · [AutomationBench](docs/automationbench-integration.md) · [统一输出](docs/unified-output-integration.md) · [数据工作台](docs/data-workbench.md)
 - 环境与历史：[内网发布](deploy/intranet/README.md) · [持久化与恢复](docs/development-recovery.md) · [早期 README 快照](docs/readme-history-2026-11-17.md)

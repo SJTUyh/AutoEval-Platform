@@ -1,5 +1,7 @@
 """Resolve standard input paths from the registered execution environment."""
 
+from pathlib import PurePosixPath
+
 from autoeval.catalog.standard_compilation import BENCHMARKS, leaves, read_repository_config
 from autoeval.resources.node_inventory import SharedImage, planning_config
 
@@ -20,6 +22,7 @@ def repository_environment(entry, body, settings, registered, history=(), *, aut
     directory = getattr(body, field) or locked.get("params." + path_key) or params.get(path_key)
     roots = set()
     mounts = set()
+    selected_nodes = []
     legacy = set()
     for resource_id in body.resource_ids or registered:
         node = config.get(str(resource_id), {})
@@ -28,9 +31,9 @@ def repository_environment(entry, body, settings, registered, history=(), *, aut
                 continue
             image = SharedImage.model_validate(config["aisbench_runtime"])
             roots.add(image.tool_root)
-            mounts.update(readonly_mount_paths(m)[1] for m in node["datasets"][dataset])
-            if root and root != image.tool_root:
-                raise ValueError("标准或手选源码目录与已登记镜像不一致")
+            targets = [readonly_mount_paths(m)[1] for m in node["datasets"][dataset]]
+            mounts.update(targets)
+            selected_nodes.append((image.tool_root, targets))
         else:
             executors = node.get("executors", {})
             if any(
@@ -59,10 +62,43 @@ def repository_environment(entry, body, settings, registered, history=(), *, aut
                 roots.add(binding["ais_bench_root"])
             if binding.get(path_key):
                 mounts.add(binding[path_key])
-    if not directory and len(mounts) > 1:
-        raise ValueError("候选资源登记了多个数据目录，请选择资源或在配置详情指定目录")
-    if not root and len(roots) > 1:
-        raise ValueError("候选资源使用不同的 AISBench 源码目录，请选择资源或指定目录")
+    if body.resource_ids and selected_nodes:
+        # Selected shared-image nodes own the executable source and dataset roots.
+        image_roots = {node_root for node_root, _ in selected_nodes}
+        if len(image_roots) > 1:
+            raise ValueError("候选资源使用不同的 AISBench 源码目录，请选择资源或指定目录")
+        candidates = []
+        for _, targets in selected_nodes:
+            for target in targets:
+                if target not in candidates:
+                    candidates.append(target)
+        if directory:
+            if not any(PurePosixPath(directory).is_relative_to(target) for target in candidates):
+                if len(candidates) == 1:
+                    directory = candidates[0]
+                elif candidates:
+                    raise ValueError(
+                        "候选资源登记了多个数据目录，请选择资源或在配置详情指定目录："
+                        + ", ".join(candidates)
+                    )
+        elif len(candidates) > 1:
+            raise ValueError(
+                "候选资源登记了多个数据目录，请选择资源或在配置详情指定目录："
+                + ", ".join(candidates)
+            )
+        root = next(iter(image_roots))
+        mounts = set(candidates)
+    else:
+        if not directory and len(mounts) > 1:
+            raise ValueError("候选资源登记了多个数据目录，请选择资源或在配置详情指定目录")
+        if not root and len(roots) > 1:
+            raise ValueError("候选资源使用不同的 AISBench 源码目录，请选择资源或指定目录")
+    if body.resource_ids and not (root or roots):
+        family = "Harbor" if agent else "AISBench"
+        raise ValueError(
+            f"所选服务器没有登记 {dataset} 的 {family} 执行模板或源码目录；"
+            "请在 SSH 资源池补充对应工具模板后重试。"
+        )
     updates = {
         "execution": execution,
         "tool_root": root or next(iter(roots), None),

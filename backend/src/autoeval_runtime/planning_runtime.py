@@ -2,6 +2,7 @@
 
 import hashlib
 import importlib.metadata
+import importlib.util
 import json
 import os
 import shlex
@@ -17,6 +18,10 @@ PLANNER_REVISION = "0ee9abf49a57c5accc62df8900693cdcea88ea9a"
 ADAPTOR_REVISION = "955089ab32ef696c231d628f5ad0d9da28f430c4"
 DEEPSWE_ADAPTOR = "db6bf10c61d28d37da32b1b122ba2c216bc8c3b7"
 EXECUTION_ADAPTORS = (ADAPTOR_REVISION, DEEPSWE_ADAPTOR)
+PACKAGE_MODULES = {
+    "autoeval-task-planner": "autoeval_planner",
+    "autoeval-benchmark-adaptor": "autoeval_adaptor",
+}
 
 
 if __package__:
@@ -62,6 +67,152 @@ def installed_tool_versions():
         "planner": {"expected": PLANNER_REVISION, "actual": planner},
         "adaptor": {"expected": ADAPTOR_REVISION, "actual": adaptor},
     }
+
+
+def package_available(distribution):
+    """True when the distribution is installed and its module can be imported."""
+    try:
+        package = importlib.metadata.distribution(distribution)
+    except (importlib.metadata.PackageNotFoundError, ValueError, OSError, TypeError):
+        return False
+    module = PACKAGE_MODULES.get(distribution)
+    if module is None:
+        try:
+            names = (package.read_text("top_level.txt") or "").split()
+        except (OSError, ValueError):
+            names = []
+        module = names[0] if names else None
+    if not module:
+        return True
+    try:
+        return importlib.util.find_spec(module) is not None
+    except (ImportError, ValueError, OSError):
+        return False
+
+
+def performance_adapter_available():
+    try:
+        performance_adapter.adapter_digest()
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _git_revision(root):
+    try:
+        return subprocess.run(
+            ["git", "-c", f"safe.directory={root}", "-C", str(root), "rev-parse", "HEAD"],
+            capture_output=True,
+            check=True,
+            timeout=10,
+        ).stdout.decode().strip()
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def _module_importable(params, module, root=None):
+    executable = params.get("python_executable") or sys.executable
+    script = f"import sys; sys.path.insert(0, sys.argv[1]); import {module}"
+    arguments = [executable, "-c", script, str(root) if root is not None else ""]
+    try:
+        return subprocess.run(
+            arguments, capture_output=True, check=False, timeout=10
+        ).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def harbor_available(params):
+    return _module_importable(params, "harbor")
+
+
+def harbor_actual_revision(params):
+    script = """
+import importlib.metadata as md, json, pathlib, subprocess, sys
+import harbor
+module = pathlib.Path(harbor.__file__).resolve()
+checkout = next((p for p in module.parents if (p / ".git").exists()), None)
+git = ["git", "-c", "safe.directory=" + str(checkout), "-C", str(checkout)]
+if checkout and subprocess.run(git + ["ls-files", "--error-unmatch", str(module.relative_to(checkout))],
+                               capture_output=True).returncode == 0:
+    print(subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip())
+else:
+    package = md.distribution("harbor")
+    value = json.loads(package.read_text("direct_url.json") or "{}").get("vcs_info", {}).get("commit_id")
+    print(value or "")
+"""
+    try:
+        completed = subprocess.run(
+            [params.get("python_executable") or sys.executable, "-c", script],
+            capture_output=True,
+            timeout=10,
+            check=False,
+            text=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    revision = next(
+        (line.strip() for line in reversed(completed.stdout.splitlines()) if line.strip()), ""
+    )
+    return revision if completed.returncode == 0 and revision else None
+
+
+def scorer_path(spec):
+    params = spec["compilation"]["config"].get("params", {})
+    reference = spec.get("tool", {}).get("scorer_reference")
+    root_value = params.get("ais_bench_root")
+    if not reference or not isinstance(root_value, str) or not root_value:
+        return None
+    root = Path(root_value).resolve()
+    try:
+        path = (root / reference).resolve()
+        path.relative_to(root)
+    except (OSError, ValueError):
+        return None
+    return path
+
+
+def tool_available(spec):
+    """Capability check: tool files exist and the entry can be imported.
+
+    Version and scorer hash differences are reported as warnings; only missing
+    executables, sources or scorers block. Returns ``(revision, reasons, warnings)``.
+    """
+    config = spec["compilation"]["config"]
+    params = config.get("params", {})
+    tool = spec.get("tool", {})
+    reasons, warnings = [], []
+    root_value = params.get("ais_bench_root")
+    root = Path(root_value) if isinstance(root_value, str) and root_value else None
+    if root is None or not root.is_dir():
+        return None, ["tool_root_unavailable"], warnings
+    expected = tool.get("revision")
+    if config.get("subcommand") == "harbor_agent":
+        if not harbor_available(params):
+            return None, ["harbor_unavailable"], warnings
+        revision = harbor_actual_revision(params)
+        if revision and expected and revision != expected:
+            warnings.append("harbor_version_differs")
+        return revision, reasons, warnings
+    revision = _git_revision(root)
+    if revision and expected and revision != expected:
+        warnings.append("tool_version_differs")
+    if not _module_importable(params, "ais_bench", root):
+        reasons.append("ais_bench_entry_unavailable")
+    scorer = scorer_path(spec)
+    if scorer is None:
+        reasons.append("scorer_reference_missing")
+    elif not scorer.is_file() or not os.access(scorer, os.R_OK):
+        reasons.append("scorer_unavailable")
+    elif tool.get("scorer_sha256"):
+        try:
+            digest = hashlib.sha256(scorer.read_bytes()).hexdigest()
+        except OSError:
+            digest = None
+        if digest and digest != tool["scorer_sha256"]:
+            warnings.append("scorer_hash_differs")
+    return revision, reasons, warnings
+
 
 
 def check_tool_environment(config):
@@ -186,41 +337,263 @@ sys.exit(0 if actual == sys.argv[1] else 1)
     ).returncode == 0
 
 
+def blocking_detail(code, context):
+    """Explain one blocking reason with the observed value and a fix action."""
+    data_path = context.get("data_path")
+    tool_root = context.get("tool_root")
+    scorer = context.get("scorer")
+    python = context.get("python")
+    dataset = context.get("dataset")
+    image_id = context.get("image_id")
+    resource_id = context.get("resource_id")
+    actual = context.get("actual_tool_revision")
+    if code == "dataset_path_missing":
+        return {
+            "code": code,
+            "title": "数据路径未配置",
+            "detail": f"数据集 {dataset} 没有可用的数据路径。",
+            "action": "在标准配置或服务器资源中登记数据集目录后重新预检。",
+        }
+    if code == "dataset_path_unavailable":
+        return {
+            "code": code,
+            "title": "数据目录不可用",
+            "detail": f"数据集 {dataset} 的目录不存在或不可访问：{data_path}",
+            "action": "确认目录已挂载到执行环境并具备读取权限后重新预检。",
+        }
+    if code == "dataset_mount_content_mismatch":
+        return {
+            "code": code,
+            "title": "数据集挂载内容不符",
+            "detail": f"数据文件不在登记挂载内或无法按切片读取：{data_path}",
+            "action": "核对挂载目标是否覆盖数据文件，并检查数据集切片范围。",
+        }
+    if code == "tool_root_unavailable":
+        return {
+            "code": code,
+            "title": "工具目录不可用",
+            "detail": f"AISBench 工具根目录不存在或不是目录：{tool_root}",
+            "action": "登记该服务器实际的 AISBench 源码目录，或修正标准配置中的工具根路径。",
+        }
+    if code == "ais_bench_entry_unavailable":
+        return {
+            "code": code,
+            "title": "AISBench 入口不可导入",
+            "detail": f"在 {tool_root} 下用 {python} 无法导入 ais_bench。",
+            "action": "确认工具根目录包含 ais_bench 包及其依赖，并检查 python_executable。",
+        }
+    if code == "scorer_reference_missing":
+        return {
+            "code": code,
+            "title": "评分文件未登记",
+            "detail": f"工具档案缺少评分文件引用（工具根 {tool_root}）。",
+            "action": "重新生成或同步标准配置，使评分文件引用与工具版本一致。",
+        }
+    if code == "scorer_unavailable":
+        return {
+            "code": code,
+            "title": "评分文件不可读",
+            "detail": f"评分文件不存在或不可读：{scorer}",
+            "action": "恢复评分文件，或更新标准配置中的评分文件路径。",
+        }
+    if code == "harbor_unavailable":
+        return {
+            "code": code,
+            "title": "Harbor 组件不可导入",
+            "detail": f"用 {python} 无法导入 harbor（工具根 {tool_root}）。",
+            "action": "在镜像或工具根目录安装 Harbor，并检查 python_executable。",
+        }
+    if code == "tool_environment_preflight_failed":
+        return {
+            "code": code,
+            "title": "工具依赖预检失败",
+            "detail": f"数据集 {dataset} 的 Harbor 工具依赖预检未通过。",
+            "action": "检查镜像内 Harbor、Agent 依赖和挂载后重新预检。",
+        }
+    if code == "tool_environment_preflight_unavailable":
+        return {
+            "code": code,
+            "title": "工具依赖预检不可用",
+            "detail": f"数据集 {dataset} 的 Harbor 依赖预检无法执行（工具根 {tool_root}）。",
+            "action": "确认执行环境的 Python 与 Harbor 依赖可启动后重新预检。",
+        }
+    if code == "task_selection_preflight_failed":
+        return {
+            "code": code,
+            "title": "任务选择不可用",
+            "detail": f"数据集 {dataset} 所选任务无法在登记挂载内解析。",
+            "action": "检查 task_names、任务路径和登记挂载后重新预检。",
+        }
+    if code == "harbor_network_unavailable":
+        return {
+            "code": code,
+            "title": "Harbor 网络容量不足",
+            "detail": f"数据集 {dataset} 需要可用的 Harbor 网络，但当前未检测到可用网络。",
+            "action": "释放 Docker 网络或调整网络容量预算后重新预检。",
+        }
+    if code == "performance_environment_unavailable":
+        return {
+            "code": code,
+            "title": "性能测评环境不可用",
+            "detail": f"数据集 {dataset} 的 tokenizer 或语料路径无法加载：{data_path}",
+            "action": "检查 tokenizer 挂载、语料路径和依赖后重新预检。",
+        }
+    if code == "tool_check_unavailable":
+        return {
+            "code": code,
+            "title": "工具能力检查失败",
+            "detail": f"无法检查数据集 {dataset} 的工具目录 {tool_root}。",
+            "action": "确认工具目录可访问后重新预检。",
+        }
+    if code == "ssh_execution_template_changed":
+        return {
+            "code": code,
+            "title": "执行模板已变更",
+            "detail": f"数据集 {dataset} 的执行模板与冻结值不一致（镜像 {image_id}）。",
+            "action": "重新检查环境，或重新配置该数据集的执行模板后再提交。",
+        }
+    if code == "dataset_mount_missing":
+        return {
+            "code": code,
+            "title": "数据集挂载缺失",
+            "detail": f"资源 {resource_id} 未登记数据集 {dataset} 的挂载。",
+            "action": "在服务器资源中为该数据集登记挂载目录后重新预检。",
+        }
+    if code == "dataset_execution_config_mismatch":
+        return {
+            "code": code,
+            "title": "执行配置不匹配",
+            "detail": f"资源 {resource_id} 已登记数据集 {dataset} 的挂载，但没有可用的执行模板。",
+            "action": "核对工具版本、镜像与挂载，使模板与标准配置匹配后重新预检。",
+        }
+    if code == "dataset_resource_mismatch":
+        return {
+            "code": code,
+            "title": "执行资源不匹配",
+            "detail": f"数据集 {dataset} 没有可用的 SSH 执行资源。",
+            "action": "选择已登记且可执行的服务器资源后重新预检。",
+        }
+    if code == "dataset_mount_unavailable":
+        return {
+            "code": code,
+            "title": "数据集挂载不可用",
+            "detail": f"数据集 {dataset} 的挂载源在服务器上不存在：{data_path}",
+            "action": "恢复挂载源目录或更新资源登记后重新预检。",
+        }
+    if code == "shared_image_unavailable":
+        return {
+            "code": code,
+            "title": "共享镜像不可用",
+            "detail": f"资源 {resource_id} 上找不到执行模板镜像 {image_id}。",
+            "action": "在服务器上加载登记镜像，或更新资源登记后重新预检。",
+        }
+    if code in {
+        "output_directory_unavailable",
+        "output_directory_not_writable",
+        "output_directory_ownership_conflict",
+        "output_mount_mismatch",
+    }:
+        return {
+            "code": code,
+            "title": "输出目录不可用",
+            "detail": f"数据集 {dataset} 的输出目录无法挂载或写入（资源 {resource_id}）。",
+            "action": "检查输出目录的挂载、归属与写权限后重新预检。",
+        }
+    if code == "harbor_private_daemon_unavailable":
+        return {
+            "code": code,
+            "title": "Harbor 私有 Docker 不可用",
+            "detail": f"数据集 {dataset} 的私有 Docker 守护进程未就绪（资源 {resource_id}）。",
+            "action": "检查私有 Docker 服务与 socket 权限后重新预检。",
+        }
+    if code in {
+        "deepswe_host_images_unavailable",
+        "harbor_private_daemon_image_import_failed",
+    }:
+        return {
+            "code": code,
+            "title": "Harbor 私有镜像不可用",
+            "detail": f"Harbor 私有 Docker 无法导入或访问任务镜像（资源 {resource_id}）。",
+            "action": "检查私有 Docker 的镜像导入权限与磁盘空间后重新预检。",
+        }
+    if code == "debug_storage_unavailable":
+        return {
+            "code": code,
+            "title": "持久化挂载不可用",
+            "detail": f"执行器 {resource_id} 缺少可写持久挂载。",
+            "action": "为规划容器登记可写持久卷后重新预检。",
+        }
+    if code == "adaptor_unavailable":
+        return {
+            "code": code,
+            "title": "Adaptor 不可导入",
+            "detail": f"实际版本 {actual} 的执行 Adaptor 无法导入。",
+            "action": "在规划容器内安装或修复 autoeval-benchmark-adaptor 后重新预检。",
+        }
+    if code == "planner_unavailable":
+        return {
+            "code": code,
+            "title": "Planner 不可导入",
+            "detail": f"实际版本 {actual} 的规划器无法导入。",
+            "action": "在规划容器内安装或修复 autoeval-task-planner 后重新预检。",
+        }
+    return {
+        "code": code,
+        "title": "环境检查未通过",
+        "detail": f"检查项 {code} 未通过（数据集 {dataset}）。",
+        "action": "检查执行资源与工具配置后重新预检。",
+    }
+
+
 def inspect_dataset(task, *, networks, validated):
     config = task["compilation"]["config"]
     params = config["params"]
     runtime = task["compilation"].get("runtime_config", {})
+    expected = task.get("tool", {}).get("revision")
+    scorer = scorer_path(task)
+    context = {
+        "dataset": task["dataset"],
+        "tool_root": params.get("ais_bench_root"),
+        "scorer": str(scorer) if scorer else task.get("tool", {}).get("scorer_reference"),
+        "python": params.get("python_executable") or sys.executable,
+        "expected_tool_revision": expected,
+    }
     if config["subcommand"] in {"llm_perf", "agentx"} and params.get("kind") in {"agentx", "inference"}:
-        reasons = []
+        data_path = params.get("corpus_path", params.get("tokenizer_path"))
+        reasons, warnings = [], []
         revision = None
         try:
-            revision = verify_tool(task)
-            if task["compilation"]["adaptor_revision"] != performance_adapter.adapter_digest():
-                raise ValueError("performance_adapter_mismatch")
+            revision, reasons, warnings = tool_available(task)
+        except (KeyError, OSError, ValueError, subprocess.SubprocessError):
+            reasons.append("tool_check_unavailable")
+        try:
             performance_adapter.check_environment(params)
         except (ValueError, ImportError, OSError, subprocess.SubprocessError):
             reasons.append("performance_environment_unavailable")
+        context.update(data_path=data_path, actual_tool_revision=revision)
         return {
             "task_id": task["task_id"], "dataset": task["dataset"],
-            "tool_root": params["ais_bench_root"], "data_path": params.get("corpus_path", params["tokenizer_path"]),
-            "tool_revision": revision, "expected_tool_revision": task["tool"]["revision"],
-            "blocking_reasons": reasons, "warnings": [],
+            "tool_root": params.get("ais_bench_root"), "data_path": data_path,
+            "tool_revision": revision, "expected_tool_revision": expected,
+            "blocking_reasons": reasons, "warnings": warnings,
+            "blocking_details": [blocking_detail(reason, context) for reason in reasons],
         }
     data_path = (
         runtime.get("datasets_dir")
         if config["subcommand"] == "llm_accuracy"
         else params.get("path")
     )
-    reasons = []
+    reasons, warnings = [], []
     if not data_path:
         reasons.append("dataset_path_missing")
     elif not Path(data_path).is_dir():
         reasons.append("dataset_path_unavailable")
+    tool_revision = None
     try:
-        tool_revision = verify_tool(task)
+        tool_revision, tool_reasons, warnings = tool_available(task)
+        reasons.extend(tool_reasons)
     except (KeyError, OSError, ValueError, subprocess.SubprocessError):
-        tool_revision = None
-        reasons.append("tool_identity_mismatch")
+        reasons.append("tool_check_unavailable")
     if not reasons and task.get("accuracy_mounts"):
         try:
             if not check_accuracy_mounts(params, task["accuracy_mounts"]):
@@ -229,9 +602,7 @@ def inspect_dataset(task, *, networks, validated):
             reasons.append("dataset_mount_content_mismatch")
     if not reasons and config.get("subcommand") == "harbor_agent":
         try:
-            if task.get("harbor_revision") and not harbor_revision_matches(params, task["harbor_revision"]):
-                reasons.append("harbor_revision_mismatch")
-            elif not check_tool_environment(config):
+            if not check_tool_environment(config):
                 reasons.append("tool_environment_preflight_failed")
             elif not check_task_selection(config, task.get("harbor_mounts", ())):
                 reasons.append("task_selection_preflight_failed")
@@ -239,16 +610,21 @@ def inspect_dataset(task, *, networks, validated):
             reasons.append("tool_environment_preflight_unavailable")
     if task["dataset"] in {"DeepSWE", "AutomationBench"} and not networks:
         reasons.append("harbor_network_unavailable")
+    if task["dataset"] not in validated:
+        warnings.append("dataset_not_validated")
+    context.update(data_path=data_path, actual_tool_revision=tool_revision)
     return {
         "task_id": task["task_id"],
         "dataset": task["dataset"],
         "data_path": data_path,
         "tool_root": params.get("ais_bench_root"),
         "tool_revision": tool_revision,
-        "expected_tool_revision": task["tool"]["revision"],
+        "expected_tool_revision": expected,
         "blocking_reasons": reasons,
-        "warnings": [] if task["dataset"] in validated else ["dataset_not_validated"],
+        "warnings": warnings,
+        "blocking_details": [blocking_detail(reason, context) for reason in reasons],
     }
+
 
 
 def preflight(tasks=None):
@@ -270,16 +646,12 @@ def preflight(tasks=None):
                 networks = max(0, int(configured) - len(response.stdout.splitlines()))
     cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
     versions = installed_tool_versions()
-    planner_ready = versions["planner"]["actual"] == PLANNER_REVISION
-    actual_adaptor = versions["adaptor"]["actual"]
-    adaptor_ready = actual_adaptor in EXECUTION_ADAPTORS
+    planner_ready = package_available("autoeval-task-planner")
+    adaptor_ready = package_available("autoeval-benchmark-adaptor")
     if tasks:
         expected = {task["compilation"].get("adaptor_revision", ADAPTOR_REVISION) for task in tasks}
-        adaptor_ready = adaptor_ready and expected == {actual_adaptor}
         if len(expected) == 1:
             versions["adaptor"]["expected"] = next(iter(expected))
-    elif adaptor_ready:
-        versions["adaptor"]["expected"] = actual_adaptor
     # Respect container cgroup limits rather than treating the host as available capacity.
     cpu_max = Path("/sys/fs/cgroup/cpu.max")
     if cpu_max.exists():
@@ -317,10 +689,13 @@ def preflight(tasks=None):
         supported = sorted({c["dataset"] for c in checks if not c["blocking_reasons"]})
     blockers = []
     if tasks and all(t["compilation"]["config"]["params"].get("kind") in {"agentx", "inference"} for t in tasks):
-        adaptor_ready = all(t["compilation"]["adaptor_revision"] == performance_adapter.adapter_digest() for t in tasks)
-        versions["adaptor"] = {"actual": performance_adapter.adapter_digest(), "expected": tasks[0]["compilation"]["adaptor_revision"]}
+        adaptor_ready = performance_adapter_available()
+        versions["adaptor"] = {
+            "actual": performance_adapter.adapter_digest(),
+            "expected": tasks[0]["compilation"]["adaptor_revision"],
+        }
     if not adaptor_ready:
-        blockers.append("adaptor_revision_mismatch")
+        blockers.append("adaptor_unavailable")
     selection_ready = bool(supported) and all(not check["blocking_reasons"] for check in checks)
     if not selection_ready:
         blockers.append("no_supported_datasets")
@@ -335,6 +710,7 @@ def preflight(tasks=None):
         "tool_versions": versions,
         "dataset_checks": checks,
         "blocking_reasons": blockers,
+        "blocking_details": [d for check in checks for d in check.get("blocking_details", [])],
         "execution_ready": adaptor_ready and selection_ready,
         "supported_datasets": supported,
         "max_probe_concurrency": int(os.environ.get("AE_MAX_PROBE_CONCURRENCY", "8")),
@@ -443,8 +819,20 @@ def verify_tool(spec):
 
 def controlled_failure_reason(spec, exc):
     if spec.get("kind") != "planner_probe":
-        if isinstance(exc, ValueError) and str(exc) == "Exactly one unified_result.json required":
-            return "native_unified_result_missing_or_ambiguous"
+        if isinstance(exc, ValueError):
+            message = str(exc)
+            if message == "Exactly one unified_result.json required":
+                return "native_unified_result_missing_or_ambiguous"
+            safe = {
+                "Planner unavailable": "planner_unavailable",
+                "Adaptor unavailable": "adaptor_unavailable",
+                "Performance adapter unavailable": "performance_environment_unavailable",
+                "Dataset directory missing in execution environment": "dataset_path_unavailable",
+            }
+            if message in safe:
+                return safe[message]
+            if message.startswith("Tool unavailable"):
+                return "tool_unavailable"
         return "controlled_job_failed"
     from autoeval_planner.errors import ProbeError
 
@@ -949,8 +1337,8 @@ def execute(folder, spec):
     key = json.loads(secret_path.read_text())["value"]
     try:
         if spec["kind"] == "planner_plan":
-            if installed_revision("autoeval-task-planner") != PLANNER_REVISION:
-                raise ValueError("Planner revision mismatch")
+            if not package_available("autoeval-task-planner"):
+                raise ValueError("Planner unavailable")
             from planning_calculation import calculate
 
             work = folder / "calculation"
@@ -966,8 +1354,8 @@ def execute(folder, spec):
                 )
             }
         if spec["kind"] == "planner_probe":
-            if installed_revision("autoeval-task-planner") != PLANNER_REVISION:
-                raise ValueError("Planner revision mismatch")
+            if not package_available("autoeval-task-planner"):
+                raise ValueError("Planner unavailable")
             import urllib.request
 
             from autoeval_planner.probe import run_probe
@@ -999,7 +1387,15 @@ def execute(folder, spec):
                 }
                 temporary = progress_path.with_suffix(".tmp")
                 temporary.write_text(json.dumps(value))
-                temporary.replace(progress_path)
+                # Windows scanners can briefly hold the previous progress file.
+                for attempt in range(5):
+                    try:
+                        temporary.replace(progress_path)
+                        break
+                    except PermissionError:
+                        if attempt == 4:
+                            raise
+                        time.sleep(0.02)
 
             def observed_level(**kwargs):
                 concurrency = kwargs["concurrency"]
@@ -1029,11 +1425,17 @@ def execute(folder, spec):
         # opens the verified bind source for this entry when a mount is recorded.
         (folder / "output").mkdir(exist_ok=True)
         if config["subcommand"] in {"agentx", "llm_perf"} and config["params"].get("kind") in {"agentx", "inference"}:
-            verify_tool(spec)
+            if not performance_adapter_available():
+                raise ValueError("Performance adapter unavailable")
+            _, reasons, _ = tool_available(spec)
+            if reasons:
+                raise ValueError("Tool unavailable: " + reasons[0])
             return performance_adapter.execute(config["params"], folder, key)
-        if installed_revision("autoeval-benchmark-adaptor") != spec["compilation"]["adaptor_revision"]:
-            raise ValueError("Adaptor revision mismatch")
-        verify_tool(spec)
+        if not package_available("autoeval-benchmark-adaptor"):
+            raise ValueError("Adaptor unavailable")
+        _, reasons, _ = tool_available(spec)
+        if reasons:
+            raise ValueError("Tool unavailable: " + reasons[0])
         config = json.loads(json.dumps(spec["compilation"]["config"]))
         config["params"]["api_key"] = key
         if spec.get("skip_aisbench_warmup"):

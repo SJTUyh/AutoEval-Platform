@@ -6,7 +6,7 @@
 | --- | --- |
 | 启动本地平台 | 首次安装按 [Windows 本地部署](../.skills/deploy-autoeval/references/windows.md) 配置环境和证据卷。在仓库根运行 `docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml up -d postgres temporal`，再用 `docker compose --env-file backend/.env -f deploy/local/compose.storage-durable.yaml up -d storage` 启动持久化存储。API、Worker 与前端见[快速启动](../README.md#快速启动)。 |
 | 升级内网平台 | 按[升级手册](../docs/platform-update.md)选择提交、目标架构和新发布目录，再运行 `bash deploy/intranet/update-platform.sh build`。首次安装走[离线发布流程](../.skills/deploy-autoeval/references/intranet.md)。 |
-| 准备执行节点 | 根据已登记资源的工具 revision、镜像 ID 和挂载选择下表配方。[资源准备](../.skills/deploy-autoeval/references/evaluation-bootstrap.md)列出各数据集前置条件。[DeepSWE 任务安装脚本](executors/deepswe/install-deepswe-tasks.sh)与[分析执行器 SSH 桥接](executors/analysis/analysis-docker-ssh.py)分别安装在其对应环境。 |
+| 准备执行节点 | 根据已登记资源的工具 family、镜像 ID 和挂载选择下表配方；工具 revision 与配置记录不同时平台只提示，不再单独阻塞，但正式验收仍建议记录实际版本。[资源准备](../.skills/deploy-autoeval/references/evaluation-bootstrap.md)列出各数据集前置条件。[DeepSWE 任务安装脚本](executors/deepswe/install-deepswe-tasks.sh)与[分析执行器 SSH 桥接](executors/analysis/analysis-docker-ssh.py)分别安装在其对应环境。 |
 | 接入 Langfuse | 按[接入说明](../docs/langfuse-integration.md)配置服务端与客户端。[验收脚本](langfuse/acceptance/)按任务授权执行，[历史耗时回填](langfuse/maintenance/backfill-timing.py)独立运行。 |
 | 使用本地 SSH 夹具 | 从仓库根构建 `docker build -f deploy/fixtures/ssh-sim/ssh-sim.Dockerfile -t autoeval-ssh-sim:local deploy/fixtures/ssh-sim`。启动标记为 `autoeval.role=ssh-simulator` 的 `autoeval-ssh-sim` 容器，仅映射 `127.0.0.1:2222:22`。然后在 `backend/` 运行 `uv run python ../deploy/fixtures/ssh-sim/setup_ssh_sim.py`。[本地恢复说明](../docs/development-recovery.md) |
 

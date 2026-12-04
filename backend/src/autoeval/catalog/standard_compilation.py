@@ -142,6 +142,7 @@ ENVIRONMENT = {
     "model_names",
     "abbr",
 }
+SERVER_ENVIRONMENT_FIELDS = {"ais_bench_root", "datasets_dir", "path", "execution"}
 
 
 def digest(value):
@@ -528,8 +529,12 @@ def compile_config(entry, body, target=None):
         blockers.append("datasets_dir_missing")
     if body.task_path:
         environment["path"] = body.task_path
+    overridden_environment = set()
     for key, value in list(environment.items()):
         if key in standard["params"] and standard["params"][key] != value:
+            if body.resource_ids and key in SERVER_ENVIRONMENT_FIELDS:
+                overridden_environment.add(key)
+                continue
             blockers.append("environment_conflicts_with_standard:" + key)
             del environment[key]
     apply({"params": environment}, "platform-environment")
@@ -548,8 +553,11 @@ def compile_config(entry, body, target=None):
         blockers.append("agent_missing")
     validate_config(base)
     final = leaves(base)
-    for key, value in leaves(standard).items():
+    locked = leaves(standard)
+    for key, value in locked.items():
         if final.get(key) != value:
+            if key.startswith("params.") and key.split(".", 1)[1] in overridden_environment:
+                continue
             blockers.append("standard_lock_conflict:" + key)
     tool_config, runtime_config, cli_flags = separate_runtime(base, body.adaptor_revision)
     if body.resource_ids:
@@ -562,7 +570,14 @@ def compile_config(entry, body, target=None):
         "template_sha256": digest(body.template),
         "field_sources": origins,
         "overrides": changes,
-        "locked_fields": leaves(standard),
+        "locked_fields": {
+            key: value
+            for key, value in locked.items()
+            if not (
+                key.startswith("params.")
+                and key.split(".", 1)[1] in overridden_environment
+            )
+        },
         "blocking_reasons": sorted(set(blockers)),
         "input_ready": not blockers,
         "execution_enabled": False,

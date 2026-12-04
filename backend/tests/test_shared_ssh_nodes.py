@@ -74,11 +74,32 @@ def test_missing_mount_wrong_revision_and_frozen_legacy(inventory):
         ]
         == "sha256:" + "d" * 64
     )
-    assert execution_template(None, node, {**task, "tool": {"revision": "e" * 40}}) is None
+    fallback = execution_template(None, node, {**task, "tool": {"revision": "e" * 40}})
+    assert fallback["revision"] == config["aisbench_runtime"]["aisbench_revision"]
     del config[node]["datasets"]["GPQA"]
     path.write_text(json.dumps(config))
     assert execution_template(None, node, task) is None
     assert execution_template(None, node, {**task, "execution_template": frozen}) is None
+
+
+def test_shared_image_ignores_tool_revision_but_keeps_mount_checks(inventory):
+    node, config, path = inventory
+    task = task_for("GPQA")
+    task["tool"] = {"revision": "e" * 40}
+    template = execution_template(None, node, task)
+    assert template["image_id"] == config["aisbench_runtime"]["image_id"]
+    assert template["revision"] == config["aisbench_runtime"]["aisbench_revision"]
+    assert template["readonly_mounts"] == config[node]["datasets"]["GPQA"]
+
+    config[node]["datasets"]["GPQA"] = [{"source": "/mnt/gpqa", "target": "/benchmark"}]
+    path.write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="shadows the image tool root"):
+        execution_template(None, node, task)
+
+    config[node]["datasets"]["GPQA"] = [{"source": "/mnt/gpqa", "target": "/data/GPQA"}]
+    path.write_text(json.dumps(config))
+    task["compilation"]["runtime_config"]["datasets_dir"] = "/elsewhere/GPQA"
+    assert execution_template(None, node, task) is None
 
 
 @pytest.mark.asyncio

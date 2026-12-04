@@ -40,10 +40,24 @@ from autoeval.planning.preflight_slots import (
 from autoeval.reporting.case_history import CaseExecutionRecord
 from autoeval.resources.models import TargetBinding
 from autoeval.resources.targets import validate_url
+from autoeval_runtime.planning_runtime import blocking_detail
 
 
 class ProbePreflightBlocked(ValueError):
     """No generating submission has been attempted by this pending probe."""
+
+
+def without_blocking_details(value):
+    """Drop read-only blocking details before a payload becomes a frozen artifact."""
+    if isinstance(value, dict):
+        return {
+            key: without_blocking_details(item)
+            for key, item in value.items()
+            if key != "blocking_details"
+        }
+    if isinstance(value, list):
+        return [without_blocking_details(item) for item in value]
+    return value
 
 
 async def set_job(sessions, identifier, **values):
@@ -74,11 +88,22 @@ def blocked_dataset(item, reason):
     compilation = item.get("compilation", {})
     config = compilation.get("config", {})
     template = item.get("execution_template") or {}
+    context = {
+        "dataset": item.get("dataset"),
+        "data_path": config.get("params", {}).get("path")
+        or compilation.get("runtime_config", {}).get("datasets_dir"),
+        "tool_root": config.get("params", {}).get("ais_bench_root"),
+        "image_id": template.get("image_id"),
+        "resource_id": item.get("assigned_resource_id"),
+        "expected_tool_revision": item.get("tool", {}).get("revision"),
+    }
+    detail = blocking_detail(reason, context)
     return {
         "execution_ready": False,
         "planner_ready": False,
         "supported_datasets": [],
         "blocking_reasons": [reason],
+        "blocking_details": [detail],
         "dataset_checks": [{
             "task_id": item["task_id"],
             "dataset": item["dataset"],
@@ -91,6 +116,7 @@ def blocked_dataset(item, reason):
             "tool_revision": None,
             "expected_tool_revision": item["tool"]["revision"],
             "blocking_reasons": [reason],
+            "blocking_details": [dict(detail)],
         }],
     }
 
@@ -273,6 +299,9 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
                 "blocking_reasons": sorted(
                     {b for r in task_resources.values() for b in r["blocking_reasons"]}
                 ),
+                "blocking_details": [
+                    d for r in task_resources.values() for d in r.get("blocking_details", [])
+                ],
             }
             if snapshot["execution_ready"]:
                 snapshot["preflight_valid_until"] = min(
@@ -286,12 +315,25 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
                     selected_adapter = await transport(session, settings, assigned)
                 task_resources[item["task_id"]] = await selected_adapter.preflight([next(c for c in checks if c["task_id"] == item["task_id"])])
             first = next(iter(task_resources.values()))
-            snapshot = {**first, "task_resources": task_resources, "dataset_checks": [c for r in task_resources.values() for c in r["dataset_checks"]], "supported_datasets": sorted({d for r in task_resources.values() for d in r["supported_datasets"]}), "execution_ready": all(r["execution_ready"] for r in task_resources.values()), "blocking_reasons": sorted({b for r in task_resources.values() for b in r["blocking_reasons"]})}
+            snapshot = {
+                **first,
+                "task_resources": task_resources,
+                "dataset_checks": [c for r in task_resources.values() for c in r["dataset_checks"]],
+                "supported_datasets": sorted({d for r in task_resources.values() for d in r["supported_datasets"]}),
+                "execution_ready": all(r["execution_ready"] for r in task_resources.values()),
+                "blocking_reasons": sorted({b for r in task_resources.values() for b in r["blocking_reasons"]}),
+                "blocking_details": [
+                    d for r in task_resources.values() for d in r.get("blocking_details", [])
+                ],
+            }
         else:
             snapshot = await adapter.preflight(checks)
+        payload = {**inputs, **snapshot}
         async with sessions() as session, session.begin():
-            saved = await artifact(session, settings, "resource", {**inputs, **snapshot})
-            result = {"resource_snapshot_id": str(saved.id), **saved.payload}
+            saved = await artifact(
+                session, settings, "resource", without_blocking_details(payload)
+            )
+            result = {"resource_snapshot_id": str(saved.id), **payload}
         await set_job(sessions, identifier, state="completed", result=result)
         return
     if kind == "plan":

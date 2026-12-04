@@ -247,6 +247,117 @@ async def test_final_form_concurrency_cannot_override_scoring_lock(monkeypatch):
     assert compiled["config"]["params"]["batch_size"] == 1
 
 
+def _adaptor_body():
+    payload = submission(("GPQA",))
+    for task in payload["tasks"]:
+        task.pop("concurrency")
+    return PlanInput(**payload)
+
+
+def _adaptor_compiled(target_id, **overrides):
+    compiled = {
+        "input_ready": True,
+        "adaptor_revision": "955089ab32ef696c231d628f5ad0d9da28f430c4",
+        "credential_binding": {"target_id": str(target_id)},
+        "config": {
+            "tool": "ais_bench",
+            "subcommand": "llm_accuracy",
+            "params": {"datasets": ["gpqa"]},
+        },
+        "locked_fields": {},
+    }
+    compiled.update(overrides)
+    return compiled
+
+
+def _adaptor_session(compiled, *, profile=True, manifest=True):
+    class Session:
+        async def get(self, model, key):
+            return {
+                "StandardInputCompilation": SimpleNamespace(
+                    payload=compiled, input_id=uuid.uuid4()
+                ),
+                "DatasetManifest": SimpleNamespace(id=key, dataset_version_id=uuid.uuid4())
+                if manifest
+                else None,
+                "AssetVersion": SimpleNamespace(asset_id=uuid.uuid4()),
+                "Asset": SimpleNamespace(asset_key="GPQA"),
+                "StandardInputVersion": SimpleNamespace(benchmark="GPQA_Diamond"),
+            }[model.__name__]
+
+        async def scalar(self, query):
+            if not profile:
+                return None
+            return SimpleNamespace(contract={"family": "aisbench"}, sha256="c" * 64)
+
+    return Session()
+
+
+def _patch_adaptor_resolution(monkeypatch):
+    from autoeval.evaluation.inputs import resolve_inputs
+
+    async def target(*args):
+        return {"model": "TEST", "base_url": "https://fixture.invalid"}
+
+    monkeypatch.setattr("autoeval.evaluation.inputs.target_data", target)
+    monkeypatch.setattr(
+        "autoeval.planning.planning_transport.select_execution_template",
+        lambda *args: (
+            "resource",
+            {"family": "aisbench", "image_id": "sha256:" + "a" * 64, "readonly_mounts": []},
+        ),
+    )
+    return resolve_inputs
+
+
+async def test_unknown_adaptor_revision_does_not_block_submission(monkeypatch):
+    body = _adaptor_body()
+    compiled = _adaptor_compiled(body.target_id, adaptor_revision="0" * 40)
+    resolve_inputs = _patch_adaptor_resolution(monkeypatch)
+    result = await resolve_inputs(
+        _adaptor_session(compiled), get_settings(), body, preview=True
+    )
+    assert len(result["tasks"]) == 1
+
+
+async def test_missing_adaptor_revision_still_blocks_submission(monkeypatch):
+    from fastapi import HTTPException
+
+    body = _adaptor_body()
+    compiled = _adaptor_compiled(body.target_id)
+    compiled.pop("adaptor_revision")
+    resolve_inputs = _patch_adaptor_resolution(monkeypatch)
+    with pytest.raises(HTTPException, match="adaptor revision") as exc:
+        await resolve_inputs(_adaptor_session(compiled), get_settings(), body, preview=True)
+    assert exc.value.status_code == 422
+
+
+async def test_missing_profile_error_is_actionable(monkeypatch):
+    from fastapi import HTTPException
+
+    body = _adaptor_body()
+    compiled = _adaptor_compiled(body.target_id)
+    resolve_inputs = _patch_adaptor_resolution(monkeypatch)
+    with pytest.raises(HTTPException, match="登记评分规则") as exc:
+        await resolve_inputs(
+            _adaptor_session(compiled, profile=False), get_settings(), body, preview=True
+        )
+    assert exc.value.status_code == 422
+
+
+async def test_missing_manifest_error_is_actionable(monkeypatch):
+    from fastapi import HTTPException
+
+    body = _adaptor_body()
+    compiled = _adaptor_compiled(body.target_id)
+    resolve_inputs = _patch_adaptor_resolution(monkeypatch)
+    with pytest.raises(HTTPException, match="登记样本清单") as exc:
+        await resolve_inputs(
+            _adaptor_session(compiled, manifest=False), get_settings(), body, preview=True
+        )
+    assert exc.value.status_code == 404
+
+
 async def check_unresolved_recovery(sessions, settings, client, run_id, remote, container_id, *, cancelled):
     from contextlib import nullcontext
     from unittest.mock import AsyncMock, Mock
