@@ -1,13 +1,14 @@
 """One public task contract; workflow and historical snapshot formats stay private."""
 
 import uuid
-from typing import Literal
+from typing import Annotated, Literal
 
 from botocore.exceptions import BotoCoreError, ClientError
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
-from sqlalchemy import String, cast, func, or_, select
+from sqlalchemy import String, case, cast, func, or_, select
 
+from autoeval.evaluation.execution_outcomes import public_outcome
 from autoeval.evaluation.models import EvaluationReport, ExecutionRound, ExecutionShard
 from autoeval.evaluation.orchestration import child_view
 from autoeval.evaluation.resume_preview import preview_scope
@@ -81,9 +82,16 @@ class SubmittedTask(BaseModel):
     state: str
 
 
+class ExecutionConclusion(BaseModel):
+    state: str
+    expected_cases: int
+    case_error_count: int
+
+
 class TaskListItem(BaseModel):
     id: str
     state: str
+    outcome: ExecutionConclusion | None = None
     created_at: str
     updated_at: str
     created_by: str
@@ -300,7 +308,10 @@ async def list_tasks(
     request: Request,
     offset: int = 0,
     limit: int = 50,
-    state: str | None = None,
+    state: Annotated[
+        str | None,
+        Query(description="任务状态，active 匹配进行中，completed_with_errors 匹配已完成且有异常 Case"),
+    ] = None,
     resource_kind: str | None = None,
     query: str = "",
     include_test: bool = False,
@@ -319,10 +330,30 @@ async def list_tasks(
             ),
             ~EvaluationRun.created_by.bool_op("~*")("^(test|fixture|browser)([-_:]|$)"),
         ]
-    if state == "active":
+    newer_round = (
+        select(ExecutionRound.id)
+        .where(
+            ExecutionRound.run_id == EvaluationRun.id,
+            ExecutionRound.number > EvaluationReport.execution_round,
+        )
+        .correlate(EvaluationRun, EvaluationReport)
+        .exists()
+    )
+    task_outcome = case(
+        (
+            EvaluationRun.state.in_(["completed", "failed", "cancelled"]) & ~newer_round,
+            EvaluationReport.execution_outcome["task"],
+        )
+    )
+    visible_state = func.coalesce(task_outcome["state"].astext, EvaluationRun.state)
+    if state == "completed_with_errors":
+        conditions.extend(
+            (visible_state == "completed", task_outcome["case_error_count"].as_integer() > 0)
+        )
+    elif state == "active":
         conditions.append(EvaluationRun.state.notin_(["completed", "failed", "cancelled"]))
     elif state:
-        conditions.append(EvaluationRun.state == state)
+        conditions.append(visible_state == state)
     if resource_kind:
         conditions.append(body["resource_kind"].astext == resource_kind)
     if query.strip():
@@ -345,7 +376,9 @@ async def list_tasks(
     )
     async with request.app.state.sessions() as session:
         base = (
-            select(EvaluationRun, RunSnapshot, EvaluationReport.id, updated_at)
+            select(
+                EvaluationRun, RunSnapshot, EvaluationReport.id, updated_at, task_outcome, visible_state
+            )
             .join(RunSnapshot, RunSnapshot.run_id == EvaluationRun.id)
             .outerjoin(
                 EvaluationReport,
@@ -355,10 +388,7 @@ async def list_tasks(
         )
         counts = (
             await session.execute(
-                select(EvaluationRun.state, func.count())
-                .join(RunSnapshot, RunSnapshot.run_id == EvaluationRun.id)
-                .where(*conditions)
-                .group_by(EvaluationRun.state)
+                base.with_only_columns(visible_state, func.count()).group_by(visible_state)
             )
         ).all()
         statistics = {
@@ -387,7 +417,8 @@ async def list_tasks(
                 [
                     {
                         "id": str(r.id),
-                        "state": r.state,
+                        "state": display_state,
+                        "outcome": outcome,
                         "created_at": r.created_at.isoformat(),
                         "updated_at": (updated or r.created_at).isoformat(),
                         "created_by": r.created_by,
@@ -410,7 +441,7 @@ async def list_tasks(
                         ]
                         or [s.canonical_body.get("dataset_key", "GPQA")],
                     }
-                    for r, s, report_id, updated in rows[:limit]
+                    for r, s, report_id, updated, outcome, display_state in rows[:limit]
                 ],
                 request,
             ),
@@ -439,10 +470,19 @@ class JobEnvironmentView(BaseModel):
 class TaskEnvironmentFields(BaseModel):
     model_config = ConfigDict(extra="allow")
     job_environments: list[JobEnvironmentView] = Field(default_factory=list)
+    outcome: ExecutionConclusion | None = None
+
+
+class TaskDatasetView(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    state: str
+    outcome: ExecutionConclusion | None = None
 
 
 class TaskDetailView(TaskEnvironmentFields):
     job_retry_enabled: bool = False
+    single_error_case: CaseTarget | None = None
+    datasets: list[TaskDatasetView] = Field(default_factory=list)
 
 
 class TaskRoundsView(BaseModel):
@@ -534,6 +574,17 @@ async def project_follow_up_detail(session, run_id, data, tasks):
     )
     if current is not None and report is not None and report.execution_round != current.number:
         report = None
+    terminal = data["state"] in {"completed", "failed", "cancelled"}
+    outcome = getattr(report, "execution_outcome", None) if terminal else None
+    if outcome:
+        data["outcome"] = outcome["task"]
+        data["state"] = outcome["task"]["state"]
+        if outcome["task"]["case_error_count"] == 1:
+            data["single_error_case"] = next(
+                {"dataset_key": name, "sample_id": sample}
+                for name, dataset in outcome["datasets"].items()
+                for sample in dataset["errors"]
+            )
     summaries = {
         dataset["dataset_key"]: dataset["summary"]
         for dataset in (report.summary.get("dataset_results", []) if report else [])
@@ -544,9 +595,17 @@ async def project_follow_up_detail(session, run_id, data, tasks):
     def project_summary(task):
         name = task["dataset"]
         dataset = original.get(task["task_id"])
-        if dataset is None or name not in summaries:
+        if dataset is None:
+            return
+        result = outcome["datasets"].get(name) if outcome else None
+        if result:
+            dataset["outcome"] = public_outcome(result)
+            dataset["state"] = result["state"]
+        if name not in summaries:
             return
         previous = dataset.get("summary") or {}
+        if current and result and result["state"] == "succeeded":
+            previous = {}
         summary = {
             key: previous[key]
             for key in ("diagnostic", "reason", "tool_exit_code")
@@ -554,7 +613,9 @@ async def project_follow_up_detail(session, run_id, data, tasks):
         }
         summary.update(summaries[name])
         dataset["summary"] = with_terminal_progress(summary, len(task["samples"]))
-        if current is not None:
+        if result and result.get("diagnostic"):
+            dataset["summary"]["diagnostic"] = result["diagnostic"]
+        if current is not None and not result:
             dataset["state"] = (
                 "succeeded"
                 if summary["validity"] == "complete"
@@ -578,7 +639,7 @@ async def project_follow_up_detail(session, run_id, data, tasks):
         dataset = original.get(task["task_id"])
         if dataset is None:
             continue
-        if name in summaries:
+        if name in summaries or (outcome and name in outcome["datasets"]):
             project_summary(task)
             continue
         children = [shard for shard in shards if shard.task_id == task["task_id"]]
@@ -628,6 +689,7 @@ async def task_rounds(run_id: uuid.UUID, request: Request):
             )
         )
         reports = {}
+        outcomes = {}
         for report in await session.scalars(
             select(EvaluationReport)
             .where(EvaluationReport.run_id == run_id)
@@ -635,6 +697,10 @@ async def task_rounds(run_id: uuid.UUID, request: Request):
         ):
             if report.execution_round not in reports or report.is_current:
                 reports[report.execution_round] = str(report.id)
+                if report.execution_outcome:
+                    outcomes[report.execution_round] = report.execution_outcome["round"]
+                else:
+                    outcomes.pop(report.execution_round, None)
         shards = {}
         if rounds:
             for shard in await session.scalars(
@@ -678,6 +744,9 @@ async def task_rounds(run_id: uuid.UUID, request: Request):
         )
         _, jobs = await load_execution_jobs(session, run_id)
         for item in data:
+            if item["number"] in outcomes:
+                item["outcome"] = outcomes[item["number"]]
+                item["state"] = item["outcome"]["state"]
             item["job_environments"] = [job for job in jobs if job["round"] == item["number"]]
     return envelope({"rounds": data}, request)
 

@@ -239,7 +239,8 @@ function groupAttempts(items: NonNullable<Monitor["datasets"]>) {
   });
 }
 
-export function RunProgress({ runId, terminal, stage, state, createdAt, events = [], performanceTask = false, results = [], action }: {
+export function RunProgress({ runId, terminal, stage, state, createdAt, events = [], performanceTask = false, results = [], action, caseErrors = 0 }: {
+  caseErrors?: number;
   runId: string; terminal: boolean; stage: string; state: string; createdAt?: string; events?: ProgressEvent[]; results?: DatasetResult[]; performanceTask?: boolean; action?: ReactNode;
 }) {
   const { value, error } = useRunMonitor(runId, terminal);
@@ -259,11 +260,11 @@ export function RunProgress({ runId, terminal, stage, state, createdAt, events =
     return () => { clearInterval(timer); document.removeEventListener("visibilitychange", tick); };
   }, [runId, terminal]);
   const start = createdAt ? Date.parse(createdAt) : NaN;
-  const recoveryIndex = events.map(event => event.type).lastIndexOf("results_recovered");
-  const originalEnd = state === "completed" && recoveryIndex >= 0
-    ? events.slice(0, recoveryIndex).filter(event => ["completed", "failed", "cancelled"].includes(event.type)).at(-1)
+  const endEvent = terminal
+    ? events.filter(event => ["completed", "failed", "cancelled"].includes(event.type)).at(-1)
     : undefined;
-  const endEvent = events.filter(event => event.type === state).at(-1) ?? originalEnd;
+  const recoveredAfterEnd = state === "completed" && endEvent &&
+    events.slice(events.lastIndexOf(endEvent) + 1).some(event => event.type === "results_recovered");
   const end = terminal ? endEvent ? Date.parse(endEvent.created_at) : NaN : now;
   const elapsed = Number.isFinite(start) && Number.isFinite(end) && end >= start ? formatDuration(Math.floor((end - start) / 1000)) : "暂无时间记录";
   const stopped = state === "failed" || state === "cancelled" || state === "cancelling";
@@ -285,7 +286,7 @@ export function RunProgress({ runId, terminal, stage, state, createdAt, events =
           aria-label={`${label}，${status}`} title={status}>
           <span className="task-phase-dot" aria-hidden="true">
             {phase === "done" ? "✓" : phase === "current" ? <span className="phase-spinner" /> : phase === "interrupted" ? "!" : index + 1}
-          </span>{label}
+          </span>{label}{index === 2 && caseErrors > 0 && <small className="run-status warning">{caseErrors} 个 Case 异常</small>}
         </li>;
       })}
     </ol>
@@ -301,7 +302,7 @@ export function RunProgress({ runId, terminal, stage, state, createdAt, events =
       })}
     </div> : <MonitorProgress value={datasets[0]?.latest ?? value} saved={datasetSampleProgress(results[0])}
       error={Boolean(error)} terminal={terminal} />)}
-    {originalEnd && endEvent === originalEnd && <p>总耗时截至原始运行结束。</p>}
+    {recoveredAfterEnd && <p>总耗时截至原始运行结束。</p>}
     {(value?.stale || error) && <p className="notice" role="status">{error ? "读取监控接口失败，保留上次观测。" : "监控数据更新延迟，保留上次观测。"}</p>}
   </section>;
 }

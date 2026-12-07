@@ -80,6 +80,7 @@ export type ReportDatasetResult = {
 };
 
 export type DatasetResult = {
+  outcome?: Run["outcome"];
   selected_cases?: number | null;
   execution_environment?: { resource_id: string; host?: string | null; tool: string; revision: string; container_id: string | null; state: string; host_output_path?: string | null } | null;
   id: string;
@@ -89,7 +90,8 @@ export type DatasetResult = {
   actual_duration_sec?: number | null;
 };
 
-export type RunDetail = Pick<Run, "id" | "state" | "created_at"> & {
+export type RunDetail = Pick<Run, "id" | "state" | "created_at" | "outcome"> & {
+  single_error_case?: components["schemas"]["CaseTarget"] | null;
   follow_up_enabled?: boolean;
   job_retry_enabled?: boolean;
   current_round?: number;

@@ -2072,6 +2072,7 @@ textarea { font: inherit; }
 .run-state-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 64px; padding: 4px 9px; border-radius: 5px; font-size: 12px; line-height: 20px; }
 .run-state-badge.passed { color: #13854d; background: #eaf8f0; }
 .run-state-badge.error { color: #b45309; background: #fff3e6; }
+.run-state-badge.warning { color: #894e09; background: #fff4dc; }
 .run-state-badge.running { color: var(--data-purple); background: #efebff; }
 .run-report-action { display: inline-flex; align-items: center; justify-content: center; padding: 5px 11px; border: 1px solid var(--accent-border); border-radius: 6px; color: var(--primary); background: white; font-size: 12px; line-height: 20px; text-decoration: none; }
 .run-report-action:hover { background: var(--accent-hover); border-color: var(--primary); }
