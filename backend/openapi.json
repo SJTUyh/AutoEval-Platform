@@ -6549,6 +6549,20 @@
             }
           },
           {
+            "name": "evidence_check",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "live",
+                "deferred"
+              ],
+              "type": "string",
+              "default": "live",
+              "title": "Evidence Check"
+            }
+          },
+          {
             "name": "model",
             "in": "query",
             "required": false,
