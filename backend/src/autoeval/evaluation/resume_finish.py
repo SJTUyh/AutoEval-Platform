@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 
 from autoeval.catalog.datasets import read_manifest
+from autoeval.evaluation.execution_outcomes import execution_projection
 from autoeval.evaluation.models import EvaluationReport, ExecutionRound
 from autoeval.evaluation.orchestration import advance_run
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
@@ -38,11 +39,22 @@ async def finish_round(sessions, settings, run_id, round_id, frozen, children, c
         )
         by_id = {str(record.id): record for record in records}
         selected = defaultdict(list)
+        previous_outcome = None
+        reusable = []
         if current.operation in {"case_retry", "job_retry"}:
-            await inherit_untouched(session, settings, run_id, records, by_id, selected)
+            previous = await inherit_untouched(session, settings, run_id, records, by_id, selected)
+            if previous is not None:
+                previous_outcome = previous.execution_outcome
+                if previous_outcome is None:
+                    from autoeval.evaluation.outcome_backfill import rebuild_through
+
+                    previous_outcome = await rebuild_through(
+                        session, settings, snapshot, previous, records
+                    )
         else:
             for row in current.selection["samples"]:
                 if row["category"] == "reusable":
+                    reusable.append(row)
                     selected[(row["dataset_key"], row["sample_id"])] = [
                         by_id[attempt_id] for attempt_id in row["attempt_ids"]
                     ]
@@ -63,28 +75,27 @@ async def finish_round(sessions, settings, run_id, round_id, frozen, children, c
         report_body = await build_follow_up_report(
             settings, run_id, frozen, selected, historical_state
         )
-        complete = report_body["validity"] == "complete"
-        round_complete = complete
-        if current.operation in {"case_retry", "job_retry"}:
-            round_complete = bool(children) and all(
-                child.state == "succeeded" and (child.summary or {}).get("validity") == "complete"
-                for child in children
-            )
-        current.state = "cancelled" if cancelled else "completed" if round_complete else "failed"
+        projection = execution_projection(
+            frozen["inputs"]["tasks"],
+            children,
+            records,
+            round_number=current.number,
+            previous=previous_outcome,
+            reusable=reusable,
+            cancelled=cancelled,
+            source_cancelled=current.operation in {"case_retry", "job_retry"}
+            and current.selection.get("source_state") == "cancelled",
+        )
+        current.state = projection["round"]["state"]
         if cancelled:
             current.cancel_requested_at = run.cancel_requested_at
             current.cancelled_at = datetime.now(UTC)
-        task_state = "cancelled" if cancelled else "completed" if complete else "failed"
-        if (
-            current.operation in {"case_retry", "job_retry"}
-            and not complete
-            and current.selection.get("source_state") == "cancelled"
-        ):
-            task_state = "cancelled"
+        task_state = projection["task"]["state"]
         report_body["historical_task_state"] = task_state
         report = await publish_follow_up_report(
             session, settings, run_id, current.number, snapshot, report_body
         )
+        report.execution_outcome = projection
         await advance_run(
             session,
             run,
@@ -110,9 +121,10 @@ async def inherit_untouched(session, settings, run_id, records, by_id, selected)
                 selected[(dataset["dataset_key"], case["sample_id"])] = [
                     by_id[reference["id"]] for reference in case["attempts"]
                 ]
-        return
+        return previous
     for record in records:
         if (record.tool_metadata or {}).get(
             "execution_collection_key"
         ) is None and record.state != "started":
             selected[(record.dataset_key, record.sample_id)].append(record)
+    return previous

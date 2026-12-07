@@ -454,6 +454,7 @@ async def test_native_summary_republish_preserves_history_rounds_and_integrity(m
         snapshot_sha256=snap.sha256,
         summary=old_body["summary"],
         object_key="legacy",
+        execution_outcome=None,
         sha256=tr.checksum(old_body),
         execution_origin="real",
     )
@@ -526,10 +527,10 @@ async def test_native_summary_republish_preserves_history_rounds_and_integrity(m
                 dataset_key=task["dataset"],
                 sample_id=case["case_id"],
                 attempt_no=attempt,
-                state=case["status"],
+                state="succeeded" if case["status"] == "success" else "failed",
                 object_key=key,
                 sha256=tr.checksum(evidence),
-                tool_metadata={"execution_collection_key": collection},
+                tool_metadata={"execution_collection_key": collection, "native_attempt_no": 1},
             )
         )
 
@@ -543,16 +544,20 @@ async def test_native_summary_republish_preserves_history_rounds_and_integrity(m
         summary={"validity": "complete"},
         payload={"dataset": task["dataset"], "samples": [{"sample_id": failed["case_id"]}]},
     )
-    retry = SimpleNamespace(id=uuid.uuid4(), number=2, operation="case_retry", state="running")
+    retry = SimpleNamespace(id=uuid.uuid4(), number=2, operation="case_retry", state="running",
+                            selection={"source_state": "failed"})
+    snap.run_id = run.id
+    original_job = SimpleNamespace(id=uuid.uuid4(), state="succeeded", payload=task, summary={})
     run.cancel_requested_at = None
     db = MagicMock()
     db.__aenter__.return_value = db
     db.get_one = AsyncMock(return_value=run)
     db.scalar = AsyncMock(side_effect=[retry, snap, report])
-    db.scalars = AsyncMock(side_effect=[records, reports])
+    db.scalars = AsyncMock(side_effect=[records, [original_job], [], reports])
     db.flush = AsyncMock()
     db.add.side_effect = reports.append
     monkeypatch.setattr(follow_up_reports, "read_manifest", tr.read_manifest)
+    monkeypatch.setattr("autoeval.evaluation.outcome_backfill.read_manifest", tr.read_manifest)
     monkeypatch.setattr(follow_up_reports, "write_manifest", tr.write_manifest)
     monkeypatch.setattr(resume_finish, "advance_run", AsyncMock())
     await resume_finish.finish_round(lambda: db, None, run.id, retry.id, frozen, [child], False)

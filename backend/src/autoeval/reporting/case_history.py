@@ -151,7 +151,7 @@ async def history(
     request: Request,
     dataset_key: str | None = None,
     sample_id: str | None = None,
-    state: str | None = None,
+    state: Literal["started", "succeeded", "failed", "current_errors"] | None = None,
     prioritize_retries: bool = False,
     offset: int = 0,
     limit: int = 50,
@@ -159,8 +159,6 @@ async def history(
 ):
     if offset < 0 or not 1 <= limit <= 200:
         raise HTTPException(422, "Invalid pagination")
-    if state is not None and state not in {"started", "succeeded", "failed"}:
-        raise HTTPException(422, "Invalid state")
     try:
         async with request.app.state.sessions() as session:
             if await session.get(EvaluationRun, run_id) is None:
@@ -170,7 +168,16 @@ async def history(
                 filters.append(CaseExecutionRecord.dataset_key == dataset_key)
             if sample_id is not None:
                 filters.append(CaseExecutionRecord.sample_id == sample_id)
-            if state is not None:
+            if state == "current_errors":
+                from autoeval.evaluation.models import EvaluationReport
+
+                outcome = await session.scalar(select(EvaluationReport.execution_outcome).where(
+                    EvaluationReport.run_id == run_id, EvaluationReport.is_current
+                ))
+                ids = [uuid.UUID(identifier) for d in (outcome or {}).get("datasets", {}).values()
+                       for identifier in d["errors"].values()]
+                filters.append(CaseExecutionRecord.id.in_(ids))
+            elif state is not None:
                 filters.append(CaseExecutionRecord.state == state)
             total = await session.scalar(
                 select(func.count()).select_from(CaseExecutionRecord).where(*filters)
