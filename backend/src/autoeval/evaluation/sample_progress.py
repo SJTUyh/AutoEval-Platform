@@ -46,6 +46,6 @@ def with_terminal_progress(summary, selected_count, observation=None):
 
 def report_summary(summary):
     """Keep monitor metadata out of the immutable scoring report."""
-    if not summary or "progress" not in summary:
+    if not summary:
         return summary
-    return {k: v for k, v in summary.items() if k != "progress"} or None
+    return {k: v for k, v in summary.items() if k not in {"progress", "execution_receipt"}} or None
