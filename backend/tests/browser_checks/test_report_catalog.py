@@ -17,7 +17,7 @@ def test_catalog_scores_and_history_actions(browser_page):
     page, url, _ = browser_page
     records = []
     for key, successful, expected, accuracy, evidence, validity in [
-        ("failed", 0, 5, None, "verified", "partial"),
+        ("failed", 0, 5, None, "verified", "failed"),
         ("complete", 5, 5, None, "not_checked", "complete"),
         ("empty", 0, 0, None, "verified", "partial"),
         ("zero", 2, 5, 0, "not_checked", "partial"),
@@ -56,11 +56,13 @@ def test_catalog_scores_and_history_actions(browser_page):
         if path.endswith("/auth/me"):
             return route.fulfill(json={"data": FIXTURE_USER})
         if request.method == "POST":
-            assert path.endswith("/reports/complete/review")
+            record = next(r for r in records if path.endswith(f"/reports/{r['id']}/review"))
+            if record["validity"] == "partial":
+                assert request.post_data_json["accept_partial"] is True
             decision = request.post_data_json["decision"]
             decisions.append(decision)
-            records[1]["review_status"] = {"approve": "approved", "revoke": "revoked"}[decision]
-            return route.fulfill(json={"data": records[1]})
+            record["review_status"] = {"approve": "approved", "revoke": "revoked"}[decision]
+            return route.fulfill(json={"data": record})
         if path.endswith("/reports"):
             return route.fulfill(json={"data": records, "total": len(records), "next_offset": None})
         return route.fulfill(json={"data": {"evaluation_enabled": True}})
@@ -81,7 +83,7 @@ def test_catalog_scores_and_history_actions(browser_page):
     expect(rows.locator(".report-accuracy")).to_have_text(["—", "—", "—", "0.00%仅成功样本", "—"])
     expect(rows.last).to_contain_text("原始证据暂不可用")
 
-    for row, reason in [(rows.first, "仅完整报告"), (rows.last, "原始证据不可用")]:
+    for row, reason in [(rows.first, "缺少可审核"), (rows.last, "原始证据不可用")]:
         trigger = row.get_by_role("button", name="更多")
         trigger.press("Enter")
         menu = page.get_by_role("menu")
@@ -106,6 +108,17 @@ def test_catalog_scores_and_history_actions(browser_page):
         expect(complete.locator(".badge")).to_have_text(state)
         expect(trigger).to_be_focused()
     assert decisions == ["approve", "revoke"]
+
+    partial = rows.nth(3)
+    for confirm in (False, True):
+        partial.get_by_role("button", name="更多").click()
+        page.once("dialog", lambda dialog, accept=confirm: dialog.accept() if accept else dialog.dismiss())
+        page.get_by_role("menuitem", name="录入为有效历史").click()
+        if confirm:
+            expect(partial.locator(".badge")).to_have_text("已录入有效历史")
+        else:
+            assert decisions == ["approve", "revoke"]
+    assert decisions == ["approve", "revoke", "approve"]
 
 
 def test_native_summary_score_is_not_labeled_as_successful_samples_only(browser_page):

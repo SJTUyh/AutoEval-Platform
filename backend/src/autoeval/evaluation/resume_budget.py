@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from autoeval.billing.models import BudgetAccount, BudgetRequest
 from autoeval.billing.transport import budget_ignored
 from autoeval.resources.models import TargetBinding
-from autoeval.resources.targets import validate_url
+from autoeval.resources.targets import execution_url
 
 
 async def follow_up_target_blocker(session, settings, frozen):
@@ -28,8 +28,8 @@ async def follow_up_target_blocker(session, settings, frozen):
     ):
         return "target_unavailable"
     try:
-        validate_url(target.base_url, settings.allowed_model_hosts)
-    except HTTPException:
+        execution_url(target, settings.allowed_model_hosts)
+    except (HTTPException, ValueError):
         return "target_unavailable"
     return None
 

@@ -16,6 +16,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from autoeval.catalog.models import Asset, AssetVersion, ModelConfigBinding
+from autoeval.infrastructure.responses import PageEnvelope
 from autoeval.infrastructure.secrets import FileSecretStore
 from autoeval.resources.models import ConnectionProbe, SSHResourceBinding, TargetBinding
 from autoeval.resources.ssh_executor import SSHExecutor
@@ -47,8 +48,11 @@ class TargetInput(BaseModel):
     credential_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
 
-def validate_url(url: str, allowed_hosts: list[str]) -> str:
+def validate_url(url: str, allowed_hosts: list[str], *, local: bool = False) -> str:
+    url = local_registration_url(url)
     parsed = urlsplit(url)
+    if local and parsed.scheme == "http" and parsed.hostname in allowed_hosts:
+        return url
     if (
         parsed.scheme != "https"
         or parsed.hostname not in allowed_hosts
@@ -60,6 +64,12 @@ def validate_url(url: str, allowed_hosts: list[str]) -> str:
     ):
         raise ValueError("Only explicitly allowed HTTPS model endpoints are accepted")
     return url.rstrip("/")
+
+
+def execution_url(target, allowed_hosts: list[str]) -> str:
+    return validate_url(
+        target.base_url, allowed_hosts, local=getattr(target, "service_kind", None) == "local"
+    )
 
 
 def local_registration_url(url: str) -> str:
@@ -186,7 +196,10 @@ async def check_connection(target_id: uuid.UUID, request: Request, body: ModelCo
             resource_id = body.ssh_resource_id if body else None
             if service_kind(target) == "local" and resource_id is None:
                 raise HTTPException(409, "本地模型服务由测评执行环境访问，平台不发起连接检测")
-            validate_url(target.base_url, settings.allowed_model_hosts)
+            try:
+                execution_url(target, settings.allowed_model_hosts)
+            except ValueError as exc:
+                raise HTTPException(422, "模型服务地址不在执行允许范围内") from exc
             try:
                 key = FileSecretStore(settings.secret_store_path).model_key(target.credential_ref)
                 if resource_id is not None:
@@ -227,7 +240,23 @@ async def check_connection(target_id: uuid.UUID, request: Request, body: ModelCo
     return {"data": result, "request_id": request.state.request_id}
 
 
-@router.get("/target-bindings")
+class ServiceView(BaseModel):
+    id: str
+    model_id: str
+    model_key: str
+    model_name: str
+    model_version_id: str
+    model_version: str
+    default_config_version_id: str | None
+    base_url: str
+    remote_model: str
+    service_kind: ServiceKind | None
+    service_name: str
+    archived: bool
+    credential_configured: bool
+
+
+@router.get("/target-bindings", response_model=PageEnvelope[ServiceView])
 async def list_targets(
     request: Request,
     offset: int = 0,
@@ -276,6 +305,7 @@ async def list_targets(
                     "base_url": t.base_url,
                     "remote_model": t.remote_model,
                     "service_kind": service_kind(t),
+                    "credential_configured": bool(t.credential_ref),
                     "service_name": t.service_name or t.remote_model,
                     "archived": t.archived,
                 }
@@ -291,6 +321,10 @@ async def list_targets(
 
 
 class ServiceUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    base_url: str | None = Field(default=None, max_length=2048)
+    remote_model: str | None = Field(default=None, min_length=1, max_length=128)
+    credential_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     service_kind: ServiceKind | None = None
     service_name: str = Field(min_length=1, max_length=128)
     archived: bool = False
@@ -299,16 +333,56 @@ class ServiceUpdate(BaseModel):
 @router.patch("/target-bindings/{target_id}")
 async def update_service(target_id: uuid.UUID, body: ServiceUpdate, request: Request):
     async with request.app.state.sessions() as session, session.begin():
-        target = await session.get(TargetBinding, target_id)
+        target = await session.get(TargetBinding, target_id, with_for_update=True)
         if target is None:
             raise HTTPException(404, "Target not found")
-        target.service_name = body.service_name.strip()
-        if body.service_kind is not None:
-            if body.service_kind == "official" and not target.credential_ref:
-                raise HTTPException(422, "官方 API 需要访问密钥")
-            target.service_kind = body.service_kind
+        name = body.service_name.strip()
+        model = (body.remote_model if body.remote_model is not None else target.remote_model).strip()
+        if not name or not model:
+            raise HTTPException(422, "服务名称和远程模型名不能为空")
+        kind = body.service_kind or target.service_kind
+        url = target.base_url
+        ref = target.credential_ref
+        if body.base_url is not None or body.service_kind is not None:
+            try:
+                candidate = body.base_url if body.base_url is not None else url
+                url = (
+                    local_registration_url(candidate)
+                    if kind == "local"
+                    else validate_url(candidate, request.app.state.settings.allowed_model_hosts)
+                )
+            except ValueError as exc:
+                raise HTTPException(422, "模型服务地址与来源或允许列表不匹配") from exc
+        if "credential_ref" in body.model_fields_set:
+            ref = body.credential_ref or ""
+            if ref:
+                try:
+                    FileSecretStore(request.app.state.settings.secret_store_path).model_key(ref)
+                except (ValueError, OSError) as exc:
+                    raise HTTPException(422, "平台无法读取该服务的凭据引用") from exc
+        elif ref and urlsplit(url)[:2] != urlsplit(target.base_url)[:2]:
+            raise HTTPException(422, "服务地址的协议或主机已改变，请为新地址重新填写密钥")
+        if kind == "official" and not ref:
+            raise HTTPException(422, "官方 API 需要访问密钥")
+        if (url, model, ref) != (target.base_url, target.remote_model, target.credential_ref):
+            # Workers resolve credentials by binding version, including during recovery.
+            # Keep the previous binding and its probes available to frozen runs.
+            if target.archived:
+                raise HTTPException(409, "该服务版本已归档，请刷新列表")
+            target.archived = True
+            target = TargetBinding(
+                model_version_id=target.model_version_id,
+                base_url=url,
+                remote_model=model,
+                credential_ref=ref,
+            )
+            session.add(target)
+        target.service_name = name
+        target.service_kind = kind
         target.archived = body.archived
-    return {"data": {"id": str(target_id)}, "request_id": request.state.request_id}
+        await session.flush()
+        saved_id = str(target.id)
+    return {"data": {"id": saved_id}, "request_id": request.state.request_id}
 
 
 @router.post("/target-bindings/deduplicate")

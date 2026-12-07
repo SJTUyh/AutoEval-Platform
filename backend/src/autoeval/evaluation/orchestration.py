@@ -608,6 +608,10 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                         "tool": child.payload["tool"],
                         "credential": execution_secret,
                         **(
+                            {"http_endpoint": frozen["http_endpoint"]}
+                            if frozen.get("http_endpoint") and not route else {}
+                        ),
+                        **(
                             {"harbor_dispatch_contract": harbor_contract} if harbor_contract else {}
                         ),
                         **({"case_contract": contract} if contract else {}),
@@ -792,6 +796,12 @@ async def archive_terminal_child(
             archive_receipt(child.payload, unified["cases"], state, collected.get("tool_exit_code"))
             if "expected_cases" in summary else None
         )
+        warnings = [
+            name for name in ("harbor_evidence_unavailable", "job_output_previews_unavailable")
+            if name in (collected.get("collection_errors") or [])
+        ]
+        if warnings:
+            summary["collection_errors"] = warnings
         if receipt:
             summary["execution_receipt"] = receipt
         if collected.get("tool_exit_code", 0) != 0:

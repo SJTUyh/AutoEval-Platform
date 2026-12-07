@@ -17,7 +17,7 @@ from autoeval.evaluation.workflows import ISOLATED_DATASET_QUEUE
 from autoeval.infrastructure.models import EvaluationRun, Outbox, RunSnapshot
 from autoeval.planning.artifacts import current_preflight
 from autoeval.resources.models import TargetBinding
-from autoeval.resources.targets import validate_url
+from autoeval.resources.targets import execution_url
 
 
 async def replay_legacy_submission(request, key, request_hash):
@@ -107,7 +107,10 @@ async def create_run(session, settings, body, execution_plan_id, key, actor="loc
         ):
             raise HTTPException(409, "Selected sample range conflicts with standard locks")
     target = await session.get(TargetBinding, body.target_id)
-    validate_url(target.base_url, settings.allowed_model_hosts)
+    try:
+        model_url = execution_url(target, settings.allowed_model_hosts)
+    except ValueError as exc:
+        raise HTTPException(422, "模型服务地址不在执行允许范围内，请核对来源和允许列表") from exc
     run = EvaluationRun(
         trigger_scope="local-operator:orchestration",
         idempotency_key=key,
@@ -130,6 +133,8 @@ async def create_run(session, settings, body, execution_plan_id, key, actor="loc
         "remote_model": target.remote_model,
         "execution_origin": settings.evaluation_origin,
     }
+    if model_url.startswith("http://"):
+        frozen["http_endpoint"] = model_url
     frozen["task_type"] = "performance" if inputs.get("performance") else "accuracy"
     # A single GPQA result can use the existing report/leaderboard contract without
     # changing its frozen planning inputs or inventing aggregate multi-dataset scores.

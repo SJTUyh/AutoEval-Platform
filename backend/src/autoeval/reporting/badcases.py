@@ -499,7 +499,7 @@ async def comparison(session, settings, run_id):
                 EvaluationReport.run_id != run_id,
                 EvaluationReport.review_status == "approved",
                 EvaluationReport.execution_origin == "real",
-                EvaluationReport.validity == "complete",
+                EvaluationReport.validity.in_(("complete", "partial")),
             )
             .order_by(EvaluationReport.created_at)
         )

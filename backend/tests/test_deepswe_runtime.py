@@ -14,6 +14,7 @@ from autoeval_runtime import native_predictions, planning_runtime
     ("dataset", "agent", "import_path", "endpoint", "offline"),
     [
         ("harbor_deepswe-v1.1", "mini-swe-agent", None, "http://10.0.0.1:8000/v1", True),
+        ("harbor_deepswe-v1.1", "mini-swe-agent", None, "http://model.internal:8000/v1", True),
         ("harbor_deepswe-v1.1", "mini-swe-agent", None, "https://model.example/v1", True),
         ("harbor_deepswe-v1.1", "mini-swe-agent", None, None, False),
         (
@@ -35,7 +36,7 @@ from autoeval_runtime import native_predictions, planning_runtime
 def test_harbor_adaptor_receives_model_and_offline_env(
     tmp_path, monkeypatch, dataset, agent, import_path, endpoint, offline, revision
 ):
-    names = ["deepseek-flash", "openai/custom", "anthropic/claude"]
+    names = ["deepseek-flash", "/mnt/weights/served", "openai/custom", "anthropic/claude"]
     inline = {"agent": {"step_limit": 500}, "model": {"model_kwargs": {"top_p": 1.0}}}
     config_files = []
     params = {
@@ -80,7 +81,7 @@ def test_harbor_adaptor_receives_model_and_offline_env(
             config_files.append(path)
         else:
             assert kwargs == params["agent_kwargs"]
-        expected_names = ["openai/deepseek-flash", *names[1:]] if offline else names
+        expected_names = ["openai/deepseek-flash", "openai//mnt/weights/served", *names[2:]] if offline else names
         assert actual["model_names"] == expected_names
         assert actual.get("api_base") == endpoint
         assert actual["api_key"] == "fixture-only"
@@ -90,7 +91,8 @@ def test_harbor_adaptor_receives_model_and_offline_env(
         for environment in [env, actual["agent_env"]]:
             assert environment.get("LITELLM_LOCAL_MODEL_COST_MAP") == ("True" if offline else None)
         if endpoint and endpoint.startswith("http:"):
-            assert "10.0.0.1" in actual["agent_env"]["NO_PROXY"].split(",")
+            from urllib.parse import urlsplit
+            assert urlsplit(endpoint).hostname in actual["agent_env"]["NO_PROXY"].split(",")
         (tmp_path / "output" / "unified_result.json").write_text('{"cases":[]}')
         return Mock(returncode=0, poll=lambda: 0)
 
@@ -100,6 +102,7 @@ def test_harbor_adaptor_receives_model_and_offline_env(
         {
             "kind": "adaptor",
             "credential": "runtime-only",
+            **({"http_endpoint": endpoint} if endpoint and "model.internal" in endpoint else {}),
             "tool": {},
             "compilation": {
                 "adaptor_revision": revision,
@@ -110,4 +113,47 @@ def test_harbor_adaptor_receives_model_and_offline_env(
     assert result["tool_exit_code"] == 0
     assert config == frozen
     assert not any(path.exists() for path in config_files)
+    assert not (tmp_path / "private-config.json").exists()
+
+
+@pytest.mark.parametrize("fault", ["harbor_evidence", "output_previews", "missing_result", "unapproved_http"])
+def test_terminal_collection_preserves_valid_scores_only(tmp_path, monkeypatch, fault):
+    rt = planning_runtime
+    (tmp_path / "credential.json").write_text('{"value":"fixture-only"}')
+    monkeypatch.setitem(sys.modules, "native_predictions", native_predictions)
+    monkeypatch.setattr(rt, "verify_tool", lambda _: None)
+    monkeypatch.setattr(rt, "installed_revision", lambda _: rt.ADAPTOR_REVISION)
+    monkeypatch.setattr(rt, "scope_harbor_compose", lambda *_: None)
+    params = {"ais_bench_root": str(tmp_path), "api_base": "http://model.invalid:8000/v1",
+              "extra_allowed_hosts": ["model.invalid"]}
+    spec = {"kind": "adaptor", "credential": "runtime-only", "tool": {},
+            "compilation": {"adaptor_revision": rt.ADAPTOR_REVISION,
+                            "config": {"subcommand": "harbor_agent", "params": params}}}
+    if fault != "unapproved_http":
+        spec["http_endpoint"] = params["api_base"]
+
+    def launch(*args, **kwargs):
+        assert fault != "unapproved_http"
+        if fault != "missing_result":
+            (tmp_path / "output/unified_result.json").write_text('{"cases":[],"total_score":0}')
+        return Mock(returncode=0, poll=lambda: 0)
+
+    monkeypatch.setattr(rt.subprocess, "Popen", launch)
+    if fault in {"missing_result", "unapproved_http"}:
+        with pytest.raises(ValueError) as exc:
+            rt.execute(tmp_path, spec)
+        if fault == "missing_result":
+            assert rt.controlled_failure_reason(spec, exc.value) == "native_unified_result_missing_or_ambiguous"
+        else:
+            assert "approved local model endpoint" in str(exc.value)
+    else:
+        step, warning = {
+            "harbor_evidence": ("attach_harbor_evidence", "harbor_evidence_unavailable"),
+            "output_previews": ("job_outputs", "job_output_previews_unavailable"),
+        }[fault]
+        monkeypatch.setattr(rt, step, Mock(side_effect=OSError("fixture read error")))
+        result = rt.execute(tmp_path, spec)
+        assert result["tool_exit_code"] == 0
+        assert result["unified_result"]["total_score"] == 0
+        assert result["collection_errors"] == [warning]
     assert not (tmp_path / "private-config.json").exists()

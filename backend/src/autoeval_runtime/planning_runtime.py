@@ -382,6 +382,7 @@ def validate_spec(spec):
             "case_contract",
             "harbor_dispatch_contract",
             "skip_aisbench_warmup",
+            "http_endpoint",
         } or not {
             "kind",
             "compilation",
@@ -474,7 +475,7 @@ def controlled_failure_reason(spec, exc):
 def read_unified_result(output, credential):
     candidates = list(output.rglob("unified_result.json"))
     if len(candidates) != 1 or candidates[0].is_symlink() or not candidates[0].is_file():
-        raise ValueError("Exactly one regular unified_result.json required")
+        raise ValueError("Exactly one unified_result.json required")
     with candidates[0].open("rb") as stream:
         raw = stream.read(16 * 1024 * 1024 + 1)
     if len(raw) > 16 * 1024 * 1024:
@@ -1089,7 +1090,9 @@ def execute(folder, spec):
                 # Harbor also consumes the model name before constructing the installed agent.
                 if params.get("model_names"):
                     params["model_names"] = [
-                        f"openai/{name}" if name and "/" not in name else name
+                        # A served model ID may itself be an absolute weights path.
+                        # LiteLLM strips only the provider prefix before the request.
+                        f"openai/{name}" if name and ("/" not in name or name.startswith("/")) else name
                         for name in params["model_names"]
                     ]
                 environment["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
@@ -1135,8 +1138,12 @@ def execute(folder, spec):
             hostname = urlsplit(endpoint).hostname
             import ipaddress
 
-            if not hostname or not ipaddress.ip_address(hostname).is_private:
-                raise ValueError("Plain HTTP is limited to the private budget proxy")
+            try:
+                private_address = ipaddress.ip_address(hostname).is_private
+            except ValueError:
+                private_address = False
+            if not hostname or not (private_address or endpoint.rstrip("/") == spec.get("http_endpoint")):
+                raise ValueError("Plain HTTP requires the approved local model endpoint or a private proxy")
             bypass = ",".join(filter(None, [environment.get("NO_PROXY", ""), hostname]))
             environment["NO_PROXY"] = environment["no_proxy"] = bypass
             if config.get("subcommand") == "harbor_agent":
@@ -1223,8 +1230,17 @@ def execute(folder, spec):
             diagnostic = diagnostic.replace(key, "[REDACTED]")
         result, size = read_unified_result(output, key)
         restore_accuracy_indices(result, contract)
+        collection_errors = []
         if config.get("subcommand") == "harbor_agent":
-            attach_harbor_evidence(output, result, max(0, 12 * 1024 * 1024 - size), key)
+            try:
+                attach_harbor_evidence(output, result, max(0, 12 * 1024 * 1024 - size), key)
+            except OSError:
+                collection_errors.append("harbor_evidence_unavailable")
+        try:
+            outputs = job_outputs(folder, key)
+        except OSError:
+            outputs = []
+            collection_errors.append("job_output_previews_unavailable")
         native_files = collect(output, contract) if contract else []
         if completed.returncode:
             result_diagnostic = diagnostic
@@ -1237,7 +1253,8 @@ def execute(folder, spec):
             result_diagnostic = None
         return {
             "unified_result": result,
-            "job_outputs": job_outputs(folder, key),
+            "job_outputs": outputs,
+            **({"collection_errors": collection_errors} if collection_errors else {}),
             "native_files": native_files,
             "case_contract": contract,
             "tool_exit_code": completed.returncode,
@@ -1245,7 +1262,11 @@ def execute(folder, spec):
         }
     except Exception:
         # A tool can leave completed trials without producing a valid unified result.
-        if outputs := job_outputs(folder, key):
+        try:
+            outputs = job_outputs(folder, key)
+        except OSError:
+            outputs = []
+        if outputs:
             with tempfile.NamedTemporaryFile(mode="w", dir=folder, delete=False) as stream:
                 json.dump({"job_outputs": outputs}, stream)
             Path(stream.name).replace(folder / "result.json")

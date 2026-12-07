@@ -371,7 +371,7 @@ async def test_running_probe_cancel_is_confirmed_without_resubmission(monkeypatc
             return adapter
 
         monkeypatch.setattr("autoeval.planning.planning_worker.transport", transport)
-        monkeypatch.setattr("autoeval.planning.planning_worker.validate_url", lambda *args: None)
+        monkeypatch.setattr("autoeval.planning.planning_worker.execution_url", lambda *args: None)
         monkeypatch.setattr(
             "autoeval.planning.planning_worker.FileSecretStore.get", lambda *args: "TEST-no-secret"
         )

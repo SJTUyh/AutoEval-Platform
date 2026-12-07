@@ -119,7 +119,8 @@ def test_configure_service_by_source(browser_page, kind):
                 assert body["service_kind"] == kind
                 assert body["model_version_id"] == "version"
                 assert body["remote_model"] == "test-deployment"
-                services.append({**body, "id": "binding", "service_name": "test-deployment"})
+                services.append({**body, "id": "binding", "service_name": "test-deployment",
+                                 "credential_configured": kind == "official"})
                 data = {"id": "binding"}
         elif route.request.method == "PATCH" and path == "/target-bindings/binding":
             writes.append(path)
@@ -209,12 +210,20 @@ def test_configure_service_by_source(browser_page, kind):
     manager.get_by_label("服务来源").select_option(kind)
     manager.get_by_role("button", name="编辑服务").click()
     editor = page.get_by_role("dialog", name="编辑服务")
+    expect(editor.get_by_label("访问密钥")).to_have_value("")
+    expect(editor.get_by_label("访问密钥")).to_have_attribute(
+        "placeholder", "已配置，留空沿用原密钥" if kind == "official" else "未配置"
+    )
+    editor.get_by_label("API Base URL").fill("https://model.example.invalid/v2")
+    editor.get_by_label("远程模型名").fill("updated-model")
     editor.get_by_label("服务名称").fill("updated-service")
     editor.get_by_role("button", name="保存").click()
     expect(editor.get_by_role("alert")).to_be_visible()
     editor.get_by_role("button", name="保存").click()
     expect(editor).to_have_count(0)
     expect(manager.get_by_text("updated-service", exact=False).first).to_be_visible()
+    assert services[0]["remote_model"] == "updated-model"
+    assert services[0]["base_url"].endswith("/v2")
 
 @pytest.mark.parametrize("entry", ["accuracy", "performance", "direct"])
 def test_use_saved_service(browser_page, entry):

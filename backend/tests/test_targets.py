@@ -135,6 +135,18 @@ def test_node_probe_requests_only_model_list(monkeypatch, code, raw, expected):
     assert "placeholder" not in repr(details)
 
 
+def test_http_execution_requires_local_binding_and_explicit_host():
+    from autoeval.resources.targets import execution_url
+
+    target = SimpleNamespace(service_kind="local", base_url="http://model.internal:8123/v1")
+    assert execution_url(target, ["model.internal"]) == target.base_url
+    with pytest.raises(ValueError):
+        execution_url(target, [])
+    target.service_kind = "official"
+    with pytest.raises(ValueError):
+        execution_url(target, ["model.internal"])
+
+
 def test_local_registration_accepts_executor_address():
     from autoeval.resources.targets import local_registration_url
 
@@ -171,3 +183,69 @@ async def test_register_without_credential(kind, tmp_path):
             await create_target(body, request)
         assert raised.value.status_code == 422
         sessions.assert_not_called()
+
+
+async def test_edit_service_keeps_historical_binding_and_probes(isolated_database_url, tmp_path):
+    from datetime import UTC, datetime
+    from uuid import UUID, uuid4
+
+    from sqlalchemy import delete
+
+    from autoeval.catalog.models import Asset, AssetVersion
+    from autoeval.entrypoints.api import create_app
+    from autoeval.infrastructure.config import Settings
+    from autoeval.infrastructure.db import create_database
+    from autoeval.resources.models import ConnectionProbe, TargetBinding
+
+    settings = Settings(_env_file=None, database_url=isolated_database_url, secret_store_path=tmp_path)
+    app = create_app(settings)
+    engine, app.state.sessions = create_database(settings)
+    app.state.settings = settings
+    asset = Asset(id=uuid4(), asset_key=f"service-edit-{uuid4().hex}", kind="model", name="test")
+    version = AssetVersion(id=uuid4(), asset_id=asset.id, version="1", metadata_json={})
+    async with app.state.sessions() as session, session.begin():
+        session.add(asset)
+        await session.flush()
+        session.add(version)
+    path = "/api/autoeval/v1/target-bindings"
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+            row = await c.post(path, json={"model_version_id": str(version.id), "service_kind": "local",
+                                          "base_url": "http://model.invalid/v1", "remote_model": "old"})
+            assert row.status_code == 201
+            original = row.json()["data"]["id"]
+            async with app.state.sessions() as session, session.begin():
+                session.add(ConnectionProbe(target_id=UUID(original), checked_at=datetime.now(UTC),
+                                            outcome="matched", details={}))
+            key = await c.post("/api/autoeval/v1/credentials", json={"value": "fixture-only"})
+            ref = key.json()["data"]["credential_ref"]
+            change = {"base_url": "http://model.invalid:8123/v2", "remote_model": "new",
+                      "credential_ref": ref, "service_name": "edited"}
+            saved = await c.patch(f"{path}/{original}", json=change)
+            assert saved.status_code == 200
+            current = saved.json()["data"]["id"]
+            assert current != original
+            assert (await c.patch(f"{path}/{original}", json=change)).status_code == 409
+            for identifier, archived, configured, model in [
+                (original, True, False, "old"), (current, False, True, "new")
+            ]:
+                page = await c.get(path, params={"target_id": identifier})
+                service, = page.json()["data"]
+                assert (service["archived"], service["credential_configured"]) == (archived, configured)
+                assert service["remote_model"] == model
+                assert "credential_ref" not in service and "fixture-only" not in page.text
+            rename = await c.patch(f"{path}/{current}", json={"service_name": "renamed"})
+            assert rename.json()["data"]["id"] == current
+            rejected = await c.patch(f"{path}/{current}", json={
+                "service_name": "renamed", "base_url": "http://different.invalid/v1"
+            })
+            assert rejected.status_code == 422
+    finally:
+        async with app.state.sessions() as session, session.begin():
+            from sqlalchemy import select
+            targets = select(TargetBinding.id).where(TargetBinding.model_version_id == version.id)
+            await session.execute(delete(ConnectionProbe).where(ConnectionProbe.target_id.in_(targets)))
+            await session.execute(delete(TargetBinding).where(TargetBinding.model_version_id == version.id))
+            await session.execute(delete(AssetVersion).where(AssetVersion.id == version.id))
+            await session.execute(delete(Asset).where(Asset.id == asset.id))
+        await engine.dispose()

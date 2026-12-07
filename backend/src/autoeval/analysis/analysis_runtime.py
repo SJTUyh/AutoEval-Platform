@@ -20,7 +20,7 @@ def analyze(payload, *, transport=None):
             raise ValueError('Invalid private budget proxy')
         base = payload['base_url'].rstrip('/')
     else:
-        base = validate_url(payload["base_url"], payload["allowed_hosts"])
+        base = validate_url(payload["base_url"], payload["allowed_hosts"], local=payload.get("local_service") is True)
     maximum = payload["max_tokens"]
     if type(maximum) is not int or not 1 <= maximum <= 4096:
         raise ValueError("Analysis output budget exceeded")
