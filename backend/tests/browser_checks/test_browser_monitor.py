@@ -398,7 +398,10 @@ def test_completed_task_shows_current_case_errors(browser_page, count):
     """)
     page.goto(url + "/#tasks")
     label = "已完成（全部 Case 异常）" if count == 113 else f"已完成（{count} 个 Case 异常）"
-    expect(page.locator(".run-state-badge").first).to_have_text(label)
+    cell = page.get_by_role("cell").filter(has=page.locator(".run-case-note"))
+    expect(cell.locator(".run-status.success")).to_have_text("已完成")
+    prefix = "全部 " if count == 113 else ""
+    expect(cell.locator(".run-case-note")).to_have_text(f"{prefix}{count} 个 Case 异常")
     page.get_by_label("任务状态筛选").select_option("completed_with_errors")
     page.goto(url + "/#run/fixture-run")
     expect(page.get_by_test_id("evaluation-state")).to_have_text(label)
@@ -423,6 +426,35 @@ def test_completed_task_shows_current_case_errors(browser_page, count):
     else:
         page.get_by_role("button", name=f"查看 {count} 个异常 Case").click()
         expect(page.get_by_label("Case执行状态筛选")).to_have_value("current_errors")
+
+
+def test_task_list_lifecycle_status_layout(browser_page):
+    page, url, _ = browser_page
+    page.add_init_script(FIXTURE.read_text(encoding="utf-8") + """
+        const states = ['completed', 'completed', 'cancelling', 'cancelled', 'failed', 'running'];
+        window.taskList = states.map((state, i) => ({
+          ...window.detail, id:'task-' + i, state, datasets:['DeepSWE'],
+          remote_model:'deepseek-flash', sample_count:113, resource_kind:'customer_ssh',
+          outcome:i === 1 ? {state, expected_cases:113, case_error_count:1} : null,
+        }));
+    """)
+    page.goto(url + "/#tasks")
+    cells = page.locator("td.run-state-column")
+    expect(cells.locator(".run-status")).to_have_text(
+        ["已完成", "已完成", "取消确认中", "已取消", "执行失败", "执行中"]
+    )
+    expect(cells.locator(".run-case-note")).to_have_count(1)
+    for i, tone in enumerate(["success", "success", "warning", "neutral", "error", "info"]):
+        expect(cells.nth(i).locator(f".run-status.{tone}")).to_be_visible()
+    for width in [1440, 390]:
+        page.set_viewport_size({"width": width, "height": 900})
+        cell = cells.nth(1)
+        cell.scroll_into_view_if_needed()
+        badge = cell.locator(".run-status").bounding_box()
+        note = cell.locator(".run-case-note").bounding_box()
+        assert badge["x"] == pytest.approx(note["x"], abs=1)
+        assert note["y"] >= badge["y"] + badge["height"]
+        assert note["x"] + note["width"] <= cell.bounding_box()["x"] + cell.bounding_box()["width"]
 
 
 def test_summary_shortcuts_reset_filters_and_preserve_attempt_metadata(browser_page):

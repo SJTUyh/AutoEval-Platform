@@ -9,14 +9,14 @@ import { SubmissionReview } from "./SubmissionReview";
 import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
 import { ListPagination } from "../../shared/ui/ListPagination";
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, CircleAlert, FileText, Layers, Play } from "lucide-react";
+import { CheckCircle2, CircleAlert, CircleDot, CircleMinus, CircleX, FileText, Layers, Play } from "lucide-react";
 import { apiGet, apiGetPage, apiPost } from "../../shared/api";
 import type { Config, Resource, Run, RunDetail, Target } from "./types";
 import { datasetSampleProgress, eligibleConfig, eligibleTarget, formatTime, isTerminal, resourceLabel, runLink, withSelected } from "./logic";
 import { useDefaultConfig, useOptions } from "./hooks";
 import { useExplorationSubmission } from "./submitIntent";
 import { usePolling } from "../../shared/hooks/usePolling";
-import { cleanupStatus, datasetStatus, executionStatus, taskStatus, toneClass, validityLabels } from "../../shared/status";
+import { cleanupStatus, datasetStatus, executionStatus, taskStatus, validityLabels } from "../../shared/status";
 import type { Report } from "../reporting/ReportView";
 import { CaseHistory } from "../reporting/CaseHistory";
 import { FollowUpConfirmation, type CaseTarget } from "./FollowUpConfirmation";
@@ -24,6 +24,24 @@ import { ExecutionRounds } from "./ExecutionRounds";
 
 const terminal = (state: string) => isTerminal(state);
 const time = formatTime;
+
+const taskStatusIcons = {
+  success: CheckCircle2, error: CircleX, warning: CircleAlert, info: CircleDot, neutral: CircleMinus,
+};
+
+function TaskListStatus({ state, outcome }: Pick<Run, "state" | "outcome">) {
+  const { label, tone } = taskStatus(state);
+  const Icon = taskStatusIcons[tone];
+  const errors = state === "completed" ? outcome?.case_error_count ?? 0 : 0;
+  return (
+    <div className="run-state-stack">
+      <span className={`run-status ${tone}`}><Icon size={14} aria-hidden="true" />{label}</span>
+      {errors > 0 && <span className="run-case-note">
+        {errors === outcome?.expected_cases ? "全部 " : ""}{errors} 个 Case 异常
+      </span>}
+    </div>
+  );
+}
 
 export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = false, debugEnabled = false }: { debugEnabled?: boolean; runId?: string; initialTarget?: string; allowSubmit?: boolean }) {
   const [caseFilter, setCaseFilter] = useState<{ dataset: string; state: string }>();
@@ -224,15 +242,13 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
                   <th>资源</th><th className="run-state-column">状态</th><th className="run-report-column">报告</th>
                   <th>创建人</th><th>创建时间</th><th>更新时间</th><th>操作</th>
                 </tr></thead>
-                <tbody>{filteredRuns.map(row => {
-                  const status = executionStatus(taskStatus(row.state), row.outcome);
-                  return <tr key={row.id}>
+                <tbody>{filteredRuns.map(row => <tr key={row.id}>
                   <td><a className="link strong" href={runLink(row.id)} title={row.id}>任务 {row.id.slice(0, 8)}</a></td>
                   <td>{row.remote_model || "—"}</td>
                   <td>{row.datasets?.join("、") || "历史测评"}</td>
                   <td className="run-sample-count">{row.sample_count ?? "—"}</td>
                   <td>{resourceLabel(row.resource_kind)}</td>
-                  <td className="run-state-column"><span className={`run-state-badge ${toneClass(status.tone)}`}>{status.label}</span></td>
+                  <td className="run-state-column"><TaskListStatus state={row.state} outcome={row.outcome} /></td>
                   <td className="run-report-column">{row.report_id
                     ? <a className="run-report-action" aria-label={`查看任务 ${row.id.slice(0, 8)} 的报告`} href={`#report/${row.report_id}`}>查看报告</a>
                     : <span className="run-report-empty">未生成</span>}</td>
@@ -241,7 +257,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
                   <td><UpdatedTime updatedAt={row.updated_at} createdAt={row.created_at} /></td>
                   <td><a className="link" href={runLink(row.id)}>查看</a>{" "}
                     {row.follow_up_enabled && row.state === "cancelled" && <button className="link" type="button" onClick={() => setFollowUp({ runId: row.id })}>续跑测评</button>}</td>
-                </tr>})}</tbody>
+                </tr>)}</tbody>
               </table>
               {!filteredRuns.length && <div className="empty">{listLoading ? "任务加载中…" : listError ? "任务查询失败" : "当前页没有符合条件的任务"}</div>}
             </TableWrap>
