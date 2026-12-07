@@ -235,6 +235,8 @@ def test_filter_and_view_performance_csv(browser_page):
                 "filters": {"models": ["Another model", "Fixture"], "analysis_statuses": ["not_requested", "completed"]},
             })
             return
+        elif incoming.path.endswith("/auth/me"):
+            data = {"login": "fixture", "display_name": "Fixture", "role": "regular"}
         elif incoming.path.endswith("/reports/perf"):
             data = row
         else:
@@ -277,7 +279,7 @@ def test_filter_and_view_performance_csv(browser_page):
         "href", "/api/autoeval/v1/reports/perf/performance-csv?path=agentx_summary.csv"
     )
     assert filters[-1] == {
-        "summary_only": ["true"], "task_type": ["performance"], "model": ["Fixture"],
+        "evidence_check": ["deferred"], "summary_only": ["true"], "task_type": ["performance"], "model": ["Fixture"],
         "analysis_status": ["not_requested"], "limit": ["5"], "offset": ["5"],
     }
     page.get_by_role("button", name="CSV 预览").click()

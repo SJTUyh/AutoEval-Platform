@@ -65,11 +65,12 @@ function attemptDuration(seconds: number | null | undefined, taskView: boolean, 
   return taskView ? formatDuration(seconds, true) : `${seconds} 秒`;
 }
 
-export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, taskView = false, filterRequest, showPending, onRetry, onBatchRetry }: {
+export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, taskView = false, hasOutcome = false, filterRequest, showPending, onRetry, onBatchRetry }: {
   initialRun?: string;
   datasets?: string[];
   fixedDataset?: string;
   taskView?: boolean;
+  hasOutcome?: boolean;
   filterRequest?: { dataset: string; state: string };
   showPending?: boolean;
   onBatchRetry?: (cases: CaseTarget[]) => void;
@@ -149,6 +150,7 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
   }, [query, dataset, revision, taskView]);
 
   function resetFilters(nextDataset: string, nextState: string) {
+    setChecked(new Map());
     setDataset(nextDataset);
     setStateFilter(nextState);
     setSample("");
@@ -230,11 +232,15 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
 
   const toolbar = (
     <div className="filters case-toolbar">
-      {revisions.length > 0 && <label>证据版本 <select aria-label="Case证据版本" value={revision} onChange={e => { setRevision(e.target.value); setQuery(q => q ? {...q, offset: 0} : q); }}><option value="">当前有效证据（含已核验恢复）</option><option value="original">原始归档（历史记录）</option>{revisions.map(r => <option key={r.id} value={r.id}>{r.dataset_key} · 恢复归档 · {time(r.created_at)}</option>)}</select></label>}
+      {revisions.length > 0 && <label>证据版本 <select aria-label="Case证据版本" value={revision} onChange={e => {
+        const state = stateFilter === "current_errors" ? "" : stateFilter;
+        setRevision(e.target.value); setStateFilter(state); setChecked(new Map());
+        setQuery(q => q ? {...q, state, offset: 0} : q);
+      }}><option value="">当前有效证据（含已核验恢复）</option><option value="original">原始归档（历史记录）</option>{revisions.map(r => <option key={r.id} value={r.id}>{r.dataset_key} · 恢复归档 · {time(r.created_at)}</option>)}</select></label>}
       {(datasets.length > 1 || (taskView && dataset)) && <label>数据集 <select aria-label="Case数据集筛选" value={dataset} onChange={e => { setDataset(e.target.value); setQuery(q => q ? {...q, offset: 0} : q); }}><option value="">全部数据集</option>{datasets.map(d => <option key={d} value={d}>{d}</option>)}</select></label>}
       {!initialRun && <label>运行ID <input aria-label="回溯运行ID" value={run} onChange={(event) => setRun(event.target.value)} /></label>}
       <label>{taskView ? "样本 ID" : "样本ID（可选）"} <input aria-label="回溯样本ID" value={sample} onChange={(event) => setSample(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && run.trim()) setQuery({ run: run.trim(), sample: sample.trim(), state: stateFilter, offset: 0, size: pageSize }); }} /></label>
-      <label>执行状态 <select aria-label="Case执行状态筛选" value={stateFilter} onChange={(event) => applyState(event.target.value)}><option value="">全部尝试</option><option value="succeeded">执行成功</option><option value="failed">执行失败</option><option value="started">执行中 / 待查证</option></select></label>
+      <label>执行状态 <select aria-label="Case执行状态筛选" value={stateFilter} onChange={(event) => { if (event.target.value === "current_errors") resetFilters(dataset, "current_errors"); else applyState(event.target.value); }}><option value="">全部尝试</option>{hasOutcome && !revision && <option value="current_errors">当前报告异常 Case</option>}<option value="succeeded">执行成功</option><option value="failed">执行失败</option><option value="started">执行中 / 待查证</option></select></label>
       {!initialRun && <button type="button" disabled={!run.trim()} onClick={() => setQuery({ run: run.trim(), sample: sample.trim(), state: stateFilter, offset: 0, size: pageSize })}>查询case历史</button>}
       {initialRun && <button type="button" onClick={() => setQuery({ run: initialRun, sample: sample.trim(), state: stateFilter, offset: 0, size: pageSize })}>筛选</button>}
       {taskView && (dataset || stateFilter || sample || revision || query?.sample) && <button className="link" onClick={() => resetFilters("", "")}>清除筛选</button>}

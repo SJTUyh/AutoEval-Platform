@@ -3017,6 +3017,15 @@ export interface components {
             /** Request Id */
             request_id: string;
         };
+        /** ExecutionConclusion */
+        ExecutionConclusion: {
+            /** State */
+            state: string;
+            /** Expected Cases */
+            expected_cases: number;
+            /** Case Error Count */
+            case_error_count: number;
+        };
         /** ExecutionEnvironmentView */
         ExecutionEnvironmentView: {
             /** Resource Id */
@@ -4127,15 +4136,27 @@ export interface components {
             /** Credential Ref */
             credential_ref?: string | null;
         };
+        /** TaskDatasetView */
+        TaskDatasetView: {
+            /** State */
+            state: string;
+            outcome?: components["schemas"]["ExecutionConclusion"] | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** TaskDetailView */
         TaskDetailView: {
             /** Job Environments */
             job_environments?: components["schemas"]["JobEnvironmentView"][];
+            outcome?: components["schemas"]["ExecutionConclusion"] | null;
             /**
              * Job Retry Enabled
              * @default false
              */
             job_retry_enabled: boolean;
+            single_error_case?: components["schemas"]["CaseTarget"] | null;
+            /** Datasets */
+            datasets?: components["schemas"]["TaskDatasetView"][];
         } & {
             [key: string]: unknown;
         };
@@ -4143,6 +4164,7 @@ export interface components {
         TaskEnvironmentFields: {
             /** Job Environments */
             job_environments?: components["schemas"]["JobEnvironmentView"][];
+            outcome?: components["schemas"]["ExecutionConclusion"] | null;
         } & {
             [key: string]: unknown;
         };
@@ -4189,6 +4211,7 @@ export interface components {
             id: string;
             /** State */
             state: string;
+            outcome?: components["schemas"]["ExecutionConclusion"] | null;
             /** Created At */
             created_at: string;
             /** Updated At */
@@ -6420,6 +6443,7 @@ export interface operations {
             query?: {
                 offset?: number;
                 limit?: number;
+                /** @description 任务状态，active 匹配进行中，completed_with_errors 匹配已完成且有异常 Case */
                 state?: string | null;
                 resource_kind?: string | null;
                 query?: string;
@@ -7012,7 +7036,7 @@ export interface operations {
             query?: {
                 dataset_key?: string | null;
                 sample_id?: string | null;
-                state?: string | null;
+                state?: ("started" | "succeeded" | "failed" | "current_errors") | null;
                 prioritize_retries?: boolean;
                 offset?: number;
                 limit?: number;
@@ -8465,6 +8489,7 @@ export interface operations {
                 offset?: number;
                 limit?: number;
                 summary_only?: boolean;
+                evidence_check?: "live" | "deferred";
                 model?: string | null;
                 analysis_status?: string | null;
                 query?: string | null;

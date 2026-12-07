@@ -227,7 +227,7 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
         </div>
         <div className="precision-actions">
           <span className="muted">有效历史 · {report.review_status === "approved" ? "已录入" : report.review_status === "revoked" ? "已撤销" : "未录入"}</span>
-          <button onClick={review} disabled={reviewing || report.evidence_status !== "verified" || report.validity !== "complete"}>
+          <button onClick={review} disabled={reviewing || (report.review_status !== "approved" && (report.evidence_status !== "verified" || report.validity !== "complete"))}>
             {report.review_status === "approved" ? "撤销有效历史" : "录入为有效历史"}
           </button>
           <a className="primary button" href={`#run/${report.run_id}`}>查看任务</a>

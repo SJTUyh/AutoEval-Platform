@@ -82,7 +82,7 @@ function ReportLink({ report }: { report: Report }) {
 }
 
 export function RecentReports() {
-  return <RecentList<Report> title="最近测评报告" href="#reports" path="/reports?summary_only=true&limit=3&offset=0"
+  return <RecentList<Report> title="最近测评报告" href="#reports" path="/reports?summary_only=true&evidence_check=deferred&limit=3&offset=0"
     empty="暂无已归档报告。" render={report => <ReportLink report={report} />} />;
 }
 

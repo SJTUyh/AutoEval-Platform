@@ -18,9 +18,9 @@ def test_catalog_scores_and_history_actions(browser_page):
     records = []
     for key, successful, expected, accuracy, evidence, validity in [
         ("failed", 0, 5, None, "verified", "partial"),
-        ("complete", 5, 5, None, "verified", "complete"),
+        ("complete", 5, 5, None, "not_checked", "complete"),
         ("empty", 0, 0, None, "verified", "partial"),
-        ("zero", 2, 5, 0, "verified", "partial"),
+        ("zero", 2, 5, 0, "not_checked", "partial"),
         ("missing", 5, 5, 80, "missing", "complete"),
     ]:
         records.append(
@@ -69,6 +69,7 @@ def test_catalog_scores_and_history_actions(browser_page):
     page.goto(url + "/#reports")
     rows = page.locator(".reports-table tbody tr")
     expect(rows).to_have_count(5)
+    expect(rows.nth(3)).to_contain_text("证据待校验")
     updates = rows.locator("td:nth-last-child(2) time")
     for index, field in [(0, "created_at"), (1, "updated_at"), (2, "reviewed_at")]:
         expect(updates.nth(index)).to_have_attribute("datetime", records[index][field])

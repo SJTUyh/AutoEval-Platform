@@ -19,6 +19,7 @@ class EvaluationReport(Record, Base):
     validity: Mapped[str] = mapped_column(String(24))
     snapshot_sha256: Mapped[str] = mapped_column(String(64))
     summary: Mapped[dict] = mapped_column(JSONB)
+    execution_outcome: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     object_key: Mapped[str] = mapped_column(String(256))
     sha256: Mapped[str] = mapped_column(String(64))
     execution_origin: Mapped[str] = mapped_column(String(16), server_default="unverified")

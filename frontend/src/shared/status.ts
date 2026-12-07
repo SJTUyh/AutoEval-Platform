@@ -4,16 +4,16 @@ export type Tone = "neutral" | "info" | "success" | "error" | "warning";
 
 export type StatusView = { label: string; tone: Tone };
 
-const TONES: Record<string, Tone> = {
-  passed: "success",
-  running: "info",
+const TONES: Record<Tone, string> = {
+  success: "passed",
+  info: "running",
   error: "error",
   warning: "warning",
   neutral: "neutral",
 };
 
 export function toneClass(tone: Tone | undefined): string {
-  return TONES[tone || "neutral"] || "neutral";
+  return TONES[tone ?? "neutral"];
 }
 
 function view(map: Record<string, string>, tone: Tone, value: string): StatusView {
@@ -38,7 +38,8 @@ export const taskStatus = (value: string): StatusView => {
   const state = view(TASK_STATES, "info", value);
   if (value === "completed") return { ...state, tone: "success" };
   if (value === "failed") return { ...state, tone: "error" };
-  if (value === "cancelled" || value === "cancelling") return { ...state, tone: "warning" };
+  if (value === "cancelled") return { ...state, tone: "neutral" };
+  if (value === "cancelling" || value === "execution_unresolved") return { ...state, tone: "warning" };
   return state;
 };
 
@@ -60,6 +61,19 @@ export const datasetStatus = (value: string): StatusView => {
   if (value === "cancelled" || value === "unresolved") return { ...state, tone: "warning" };
   return state;
 };
+
+export function executionStatus(
+  fallback: StatusView,
+  outcome?: { state: string; case_error_count: number; expected_cases: number } | null,
+): StatusView {
+  if (!outcome || !["completed", "succeeded"].includes(outcome.state)) return fallback;
+  const count = outcome.case_error_count;
+  if (!count) return { label: "已完成", tone: "success" };
+  return {
+    label: count === outcome.expected_cases ? "已完成（全部 Case 异常）" : `已完成（${count} 个 Case 异常）`,
+    tone: "warning",
+  };
+}
 
 /** Scoring and evidence state are separate from execution state. */
 const EVIDENCE_STATES: Record<string, string> = {

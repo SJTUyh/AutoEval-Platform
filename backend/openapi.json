@@ -3275,8 +3275,10 @@
                   "type": "null"
                 }
               ],
+              "description": "任务状态，active 匹配进行中，completed_with_errors 匹配已完成且有异常 Case",
               "title": "State"
-            }
+            },
+            "description": "任务状态，active 匹配进行中，completed_with_errors 匹配已完成且有异常 Case"
           },
           {
             "name": "resource_kind",
@@ -4289,6 +4291,12 @@
             "schema": {
               "anyOf": [
                 {
+                  "enum": [
+                    "started",
+                    "succeeded",
+                    "failed",
+                    "current_errors"
+                  ],
                   "type": "string"
                 },
                 {
@@ -6546,6 +6554,20 @@
               "type": "boolean",
               "default": false,
               "title": "Summary Only"
+            }
+          },
+          {
+            "name": "evidence_check",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "live",
+                "deferred"
+              ],
+              "type": "string",
+              "default": "live",
+              "title": "Evidence Check"
             }
           },
           {
@@ -9600,6 +9622,29 @@
         ],
         "title": "Envelope[list[JobAttempt]]"
       },
+      "ExecutionConclusion": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "expected_cases": {
+            "type": "integer",
+            "title": "Expected Cases"
+          },
+          "case_error_count": {
+            "type": "integer",
+            "title": "Case Error Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "expected_cases",
+          "case_error_count"
+        ],
+        "title": "ExecutionConclusion"
+      },
       "ExecutionEnvironmentView": {
         "properties": {
           "resource_id": {
@@ -12646,6 +12691,30 @@
         ],
         "title": "TargetInput"
       },
+      "TaskDatasetView": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionConclusion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "title": "TaskDatasetView"
+      },
       "TaskDetailView": {
         "properties": {
           "job_environments": {
@@ -12655,10 +12724,37 @@
             "type": "array",
             "title": "Job Environments"
           },
+          "outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionConclusion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "job_retry_enabled": {
             "type": "boolean",
             "title": "Job Retry Enabled",
             "default": false
+          },
+          "single_error_case": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CaseTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "datasets": {
+            "items": {
+              "$ref": "#/components/schemas/TaskDatasetView"
+            },
+            "type": "array",
+            "title": "Datasets"
           }
         },
         "additionalProperties": true,
@@ -12673,6 +12769,16 @@
             },
             "type": "array",
             "title": "Job Environments"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionConclusion"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": true,
@@ -12781,6 +12887,16 @@
           "state": {
             "type": "string",
             "title": "State"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionConclusion"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "created_at": {
             "type": "string",
