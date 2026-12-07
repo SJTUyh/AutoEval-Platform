@@ -154,3 +154,5 @@ def test_archived_dataset_labels_prefer_summary_and_support_old_snapshots():
     assert reports.archived_dataset_label({}, frozen, "") == "A, B"
     assert reports.archived_dataset_label({}, {"dataset_key": "old"}, "") == "old"
     assert reports.archived_dataset_label({}, {}, "GPQA") == "GPQA"
+    legacy = {"parameters": {}, "dataset_key": "GPQA", "inputs": {"tasks": [{"dataset": "GPQA"}]}}
+    assert reports.archived_dataset_label({}, legacy, "GPQA-Diamond") == "GPQA-Diamond"

@@ -487,6 +487,9 @@ async def evidence(report_id: uuid.UUID, request: Request):
 def archived_dataset_label(summary, snapshot, fallback):
     labels = [d.get("dataset_key") for d in summary.get("dataset_results") or []]
     if not labels or not all(labels):
+        if "parameters" in snapshot:
+            # Legacy single-dataset reports derive the variant from frozen sample IDs.
+            return fallback
         tasks = (snapshot.get("inputs") or {}).get("tasks") or []
         labels = [task.get("dataset") for task in tasks]
     if labels and all(isinstance(label, str) and label for label in labels):
