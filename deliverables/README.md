@@ -8,3 +8,5 @@
 | [autoeval-runtime-images-20261124](autoeval-runtime-images-20261124/) | 该日期的运行镜像、OBS 路径与校验清单 | [镜像清单说明](autoeval-runtime-images-20261124/README.md) |
 
 产品当前界面见 [README 的 v1.0.0 本地界面导览](../README.md#本地界面导览)。历史材料的版本、测试环境与覆盖范围见各次验收说明。
+
+> 注：体积较大的 `.mp4` / `.webm` 验收录屏已从 Git 跟踪中移除并加入 `.gitignore`（保留本地副本与各目录 JSON 清单中的 SHA-256 校验摘要，避免膨胀仓库体积）。
