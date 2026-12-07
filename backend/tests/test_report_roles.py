@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
+from botocore.client import BaseClient
 from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy import delete, select
 
@@ -323,3 +324,67 @@ async def test_workbench_governance_requires_admin_live(isolated_database_url):
         await _cleanup_user(sessions, regular.id)
         await _cleanup_user(sessions, admin.id)
         await engine.dispose()
+
+
+async def test_deferred_pages_and_live_review(isolated_database_url, monkeypatch):
+    settings = _settings(auth_mode="oauth", oauth_enabled_providers=[], database_url=isolated_database_url)
+    app = _make_app(settings)
+    sessions = app.state.sessions
+    admin, cookie = await _make_user(sessions, "admin")
+    reports = []
+    path = "/api/autoeval/v1/reports"
+    try:
+        for _ in range(2):
+            reports.append(await _make_report_with_evidence(sessions, settings))
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test",
+            cookies={"ae_session": str(cookie)},
+        ) as client:
+            params = {"model": "report-role-fixture", "limit": 1, "summary_only": "true"}
+            pages = []
+            for offset in (0, 1):
+                live = (await client.get(path, params={**params, "offset": offset})).json()
+                assert live["data"][0]["evidence_status"] == "verified"
+                pages.append(live)
+            with monkeypatch.context() as patch:
+                def unexpected_s3(*args, **kwargs):
+                    pytest.fail("Deferred catalog contacted object storage")
+                patch.setattr(BaseClient, "_make_api_call", unexpected_s3)
+                for offset in (0, 1, 0):
+                    page = (await client.get(path, params={
+                        **params, "offset": offset, "evidence_check": "deferred",
+                    })).json()
+                    for key in ("total", "filters", "next_offset"):
+                        assert page[key] == pages[offset][key]
+                    row = page["data"][0]
+                    assert row["evidence_status"] == "not_checked"
+                    for key in ("id", "summary", "validity", "dataset_key", "review_status"):
+                        assert row[key] == pages[offset]["data"][0][key]
+                for invalid in ({"evidence_check": "deferred"}, {"evidence_check": "typo"}):
+                    assert (await client.get(path, params=invalid)).status_code == 422
+
+            report = reports[0]
+            detail = f"{path}/{report.id}"
+            s3 = storage(settings)
+            try:
+                s3.put_object(Bucket=settings.s3_bucket, Key=report.object_key, Body=b"{}")
+                for status, message in [
+                    ("invalid", "完整性校验失败"), ("missing", "归档缺失"), ("unavailable", "暂时无法读取")
+                ]:
+                    if status == "missing":
+                        s3.delete_object(Bucket=settings.s3_bucket, Key=report.object_key)
+                    elif status == "unavailable":
+                        monkeypatch.setattr(settings, "s3_endpoint", "http://127.0.0.1:1")
+                    response = (await client.get(detail)).json()["data"]
+                    assert response["evidence_status"] == status
+                    assert response["review_status"] == "pending"
+                    denied = await client.post(detail + "/review", json={"decision": "approve"})
+                    assert denied.status_code == 409 and message in denied.json()["error"]["message"]
+            finally:
+                monkeypatch.undo()
+                s3.close()
+    finally:
+        for report in reports:
+            await _cleanup_report(sessions, settings, report)
+        await _cleanup_user(sessions, admin.id)
+        await app.state.engine.dispose()

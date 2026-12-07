@@ -8465,6 +8465,7 @@ export interface operations {
                 offset?: number;
                 limit?: number;
                 summary_only?: boolean;
+                evidence_check?: "live" | "deferred";
                 model?: string | null;
                 analysis_status?: string | null;
                 query?: string | null;

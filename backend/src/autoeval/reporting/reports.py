@@ -153,6 +153,7 @@ async def catalog(
     offset: int = 0,
     limit: int = 20,
     summary_only: bool = False,
+    evidence_check: Literal["live", "deferred"] = "live",
     model: str | None = None,
     analysis_status: str | None = None,
     query: str | None = None,
@@ -162,6 +163,8 @@ async def catalog(
     principal: Principal = USER_GUARD,
 ):
 
+    if evidence_check == "deferred" and not summary_only:
+        raise HTTPException(422, "evidence_check=deferred requires summary_only=true")
     if offset < 0 or not 1 <= limit <= 200:
         raise HTTPException(422, "Invalid pagination")
     if review_status is not None and review_status not in {"pending", "approved", "revoked"}:
@@ -216,9 +219,13 @@ async def catalog(
             )).all()
             baselines = (await session.scalars(select(BenchmarkBaseline))).all()
 
-        started = perf_counter()
-        evidence = await catalog_evidence(request.app.state.settings, selected)
-        request.state.report_validation_ms = (perf_counter() - started) * 1000
+        if evidence_check == "deferred":
+            evidence = [("not_checked", None)] * len(selected)
+            request.state.report_validation_ms = 0
+        else:
+            started = perf_counter()
+            evidence = await catalog_evidence(request.app.state.settings, selected)
+            request.state.report_validation_ms = (perf_counter() - started) * 1000
         data = []
         for row, (status, body) in zip(selected, evidence, strict=True):
             job = row[3]
@@ -233,7 +240,12 @@ async def catalog(
                 analysis_id=job.id if job else None,
                 evidence_status=status,
             )
-            attach_datasets(item, body, baselines, summary_only=summary_only)
+            if evidence_check == "deferred":
+                item["dataset_key"] = archived_dataset_label(
+                    row[0].summary, row[2].canonical_body, item["dataset_key"]
+                )
+            else:
+                attach_datasets(item, body, baselines, summary_only=summary_only)
             data.append(item)
 
     except SQLAlchemyError as exc:
@@ -390,7 +402,12 @@ async def review(
                     request.app.state.settings, row, run, snapshot
                 )
                 if status != "verified":
-                    raise HTTPException(409, "Report evidence is not verified")
+                    reason = {
+                        "missing": "报告归档缺失",
+                        "invalid": "报告归档完整性校验失败",
+                        "unavailable": "暂时无法读取报告归档，请稍后重试",
+                    }
+                    raise HTTPException(409, reason[status])
                 row.review_status = "approved"
                 row.reviewed_by = actor
                 row.reviewed_at = datetime.now(UTC)
@@ -465,6 +482,16 @@ async def evidence(report_id: uuid.UUID, request: Request):
         raise HTTPException(503, "Report evidence unavailable or integrity check failed") from exc
 
     return {"data": data, "request_id": request.state.request_id}
+
+
+def archived_dataset_label(summary, snapshot, fallback):
+    labels = [d.get("dataset_key") for d in summary.get("dataset_results") or []]
+    if not labels or not all(labels):
+        tasks = (snapshot.get("inputs") or {}).get("tasks") or []
+        labels = [task.get("dataset") for task in tasks]
+    if labels and all(isinstance(label, str) and label for label in labels):
+        return ", ".join(labels)
+    return snapshot.get("dataset_key") or fallback
 
 
 def attach_datasets(data, body, baselines, *, summary_only=False):
