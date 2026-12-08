@@ -30,7 +30,8 @@ def test_workspace_redaction_across_chunk(monkeypatch):
 @pytest.mark.skipif(
     not os.getenv("AE_WORKSPACE_TEST_IMAGE"), reason="Requires local Docker and durable S3"
 )
-def test_archived_workspace_survives_removal(monkeypatch):
+@pytest.mark.parametrize("job_key", ["fixture-key", ""], ids=["keyed", "keyless"])
+def test_archived_workspace_survives_removal(monkeypatch, job_key):
     image = os.environ["AE_WORKSPACE_TEST_IMAGE"]
     run = uuid.uuid4()
     job = SimpleNamespace(
@@ -58,11 +59,12 @@ def test_archived_workspace_survives_removal(monkeypatch):
                     "(p/'output').mkdir(); (p/'output'/'empty').mkdir(); "
                     "(p/'output'/'bytes.bin').write_bytes(bytes(range(256))); "
                     "(p/'output'/'link').symlink_to('/etc/passwd'); "
-                    "import json,hashlib; (p/'.redaction.json').write_text(json.dumps({'digest':hashlib.sha256(b'fixture-key').hexdigest()})); "
+                    "import json; (p/'.redaction.json').write_text(json.dumps({'digest':sys.argv[2]})); "
                     "(p/'tool.log').write_text('sensitive is fixture-key'); "
                     "(p/'spec.json').write_text('{}'); (p/'credential.json').write_text('fixture-key')"
                 ),
                 folder,
+                hashlib.sha256(job_key.encode()).hexdigest(),
             ],
             check=True,
         )
@@ -77,9 +79,9 @@ def test_archived_workspace_survives_removal(monkeypatch):
             with monkeypatch.context() as fault:
                 fault.setattr(workspace, "checked_blob", interrupt)
                 with pytest.raises(OSError, match="interruption"):
-                    workspace.save_archive(settings, adapter, folder, run, job, ["fixture-key"])
+                    workspace.save_archive(settings, adapter, folder, run, job, [job_key, "fixture-key"])
             job.workspace_sha256 = workspace.save_archive(
-                settings, adapter, folder, run, job, ["fixture-key"]
+                settings, adapter, folder, run, job, [job_key, "fixture-key"]
             )
         subprocess.run(["docker", "rm", "-f", container], check=True, capture_output=True)
         container = None
