@@ -68,4 +68,4 @@ def test_data_workbench_navigation(live_page):
     page.get_by_role("button", name="环境诊断", exact=True).click()
     expect(page.get_by_text("本机 Docker 诊断", exact=True)).to_be_visible()
     page.goto(url + "/#leaderboard")
-    expect(page.get_by_role("heading", name="已评审榜单", exact=True)).to_be_visible()
+    expect(page.get_by_role("heading", name="测评榜单", exact=True)).to_be_visible()

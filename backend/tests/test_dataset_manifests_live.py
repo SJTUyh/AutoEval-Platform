@@ -61,6 +61,6 @@ async def test_full_lite_immutability_and_membership():
             )
         ).status_code == 422
         assert (await api.post(path, json={**lite, "version": "v2"})).status_code == 422
-        page = await api.get(path + "?limit=1")
+        page = await api.get(path + "?limit=1&include_test=true")
         assert len(page.json()["data"]) == 1
         assert page.json()["next_offset"] is not None

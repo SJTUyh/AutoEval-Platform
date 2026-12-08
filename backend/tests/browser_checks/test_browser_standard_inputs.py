@@ -179,9 +179,8 @@ def test_standard_preview_import_mapping_and_compilation_drawers(browser_page, w
             encoding="utf-8"
         )
     )
-    page.add_init_script("window.unified=" + json.dumps(unified))
-    page.add_init_script("window.standardBundle=" + json.dumps(source))
-    page.add_init_script("""(() => {
+    fixture_data = f"window.unified={json.dumps(unified)};window.standardBundle={json.dumps(source)};"
+    page.add_init_script(fixture_data + """(() => {
       window.inputImported = false; window.compiledInput = null; window.snapshots = []; window.forbiddenCalls = [];
       const row = {id:'input-fixture',source_model:'fixture model',benchmark:'GPQA_Diamond',
         revision:window.standardBundle.revision,sha256:'a'.repeat(64),startup_missing:false,
