@@ -2449,7 +2449,7 @@ export interface components {
             input_policy: string;
             /**
              * Adaptor Revision
-             * @description 省略时，DeepSWE 选用原生 Agent 镜像对应的适配器，其他基准沿用其默认适配器。
+             * @description 优先使用执行镜像登记的适配器。无登记且省略时，DeepSWE 使用原生适配器，其他基准沿用默认版本。
              */
             adaptor_revision?: string;
             /** Model Id */
@@ -4078,6 +4078,8 @@ export interface components {
             image_id: string;
             /** Aisbench Revision */
             aisbench_revision: string;
+            /** Adaptor Revision */
+            adaptor_revision?: string | null;
             /** Harbor Revision */
             harbor_revision: string;
             /** Tool Root */

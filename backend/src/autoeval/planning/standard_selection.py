@@ -8,7 +8,7 @@ from pydantic import Field
 from sqlalchemy import select
 
 from autoeval.catalog.registry import Asset, AssetVersion
-from autoeval.catalog.standard_compilation import BENCHMARKS, compile_config, repository_body
+from autoeval.catalog.standard_compilation import BENCHMARKS, compile_config
 from autoeval.catalog.standard_inputs import (
     STANDARD_REPO,
     CompilationDisplayName,
@@ -103,13 +103,8 @@ async def configure_selection(body: ConfigureSelection, request: Request):
                 item.blocking_reasons = ["此记录缺少标准参数原文，请同步标准版本"]
                 continue
             try:
-                candidate = repository_body(
-                    row.payload,
-                    CompileInput(
-                        model_id=model.id,
-                        target_id=service_id(target),
-                        resource_ids=body.resource_ids,
-                    ),
+                candidate = CompileInput(
+                    model_id=model.id, target_id=service_id(target), resource_ids=body.resource_ids
                 )
                 candidate = await resolve_environment(
                     session, row, candidate, request, registered, automatic=True

@@ -63,6 +63,11 @@ type SavedEnvironment = {
   runtime_config?: Record<string, unknown>;
 };
 
+const adaptorRevisions = {
+  standard: "955089ab32ef696c231d628f5ad0d9da28f430c4",
+  native: "db6bf10c61d28d37da32b1b122ba2c216bc8c3b7",
+};
+
 function CompileForm({ entry, preferredTargetId, onSaved }: { entry: InputVersion; preferredTargetId?: string; onSaved: () => void }) {
   const agentDataset = ["DeepSWE", "AutomationBench"].includes(entry.benchmark);
   const [models, setModels] = useState<Model[]>([]);
@@ -80,6 +85,7 @@ function CompileForm({ entry, preferredTargetId, onSaved }: { entry: InputVersio
   const [editedTaskPath, setTaskPath] = useState<string | null>(null);
   const [toolRoot, setToolRoot] = useState<string | null>(null);
   const [resources, setResources] = useState<Resource[]>([]);
+  const [adaptorOverride, setAdaptorOverride] = useState("");
   const [resourceIds, setResourceIds] = useState<string[]>([]);
   const [saved, setSaved] = useState<SavedEnvironment[]>([]);
   const [resourceError, setResourceError] = useState("");
@@ -104,18 +110,23 @@ function CompileForm({ entry, preferredTargetId, onSaved }: { entry: InputVersio
   }, []);
   const [editedPaths, setEditedPaths] = useState<Record<string, string>>({});
   const lockedRoot = standardPath("ais_bench_root");
-  const sharedImage = execution === "docker" ? resources.find(row => row.shared_image)?.shared_image : undefined;
   const dataset = entry.mapping?.dataset || (entry.benchmark === "GPQA_Diamond" ? "GPQA" : entry.benchmark);
-  const mountTargets = new Set(resources.flatMap(row =>
+  const candidates = resourceIds.length ? resources.filter(row => resourceIds.includes(row.id)) : resources;
+  const sharedImage = execution === "docker"
+    ? candidates.find(row => row.shared_image && row.datasets?.[dataset])?.shared_image
+    : undefined;
+  const chooseResources = !sharedImage || resources.some(row => !row.shared_image);
+  const adaptorRevision = sharedImage?.adaptor_revision || adaptorOverride;
+  const mountTargets = new Set(candidates.flatMap(row =>
     row.shared_image && sharedImage ? (row.datasets?.[dataset]?.mounts || []).map(mount => mount.target) : []));
   const registeredTarget = mountTargets.size === 1 ? [...mountTargets][0] : "";
   const datasetsDir = (sharedImage && standardPath("datasets_dir")) ||
     (editedDatasetsDir ?? (standardPath("datasets_dir") || (agentDataset ? "" : registeredTarget)));
   const taskPath = (sharedImage && standardPath("path")) ||
     (editedTaskPath ?? (standardPath("path") || (agentDataset ? registeredTarget : "")));
-  const boundIds = sharedImage ? [] : resourceIds;
+  const boundIds = resourceIds;
   const hosts = groupSshHosts(resources);
-  const directories = hosts.filter(host => host.resources.some(row => boundIds.includes(row.id))).map(host => {
+  const directories = hosts.filter(host => !sharedImage && host.resources.some(row => boundIds.includes(row.id))).map(host => {
     const selectedIds = host.resources.map(row => row.id).filter(id => boundIds.includes(id));
     const roots = new Map(selectedIds.map(id => [id, new Set<string>()]));
     for (const row of saved) {
@@ -188,6 +199,7 @@ function CompileForm({ entry, preferredTargetId, onSaved }: { entry: InputVersio
         model_id: modelId || null, target_id: targetId || null, execution,
         adjustments: JSON.parse(adjustments), datasets_dir: datasetsDir || null,
         task_path: taskPath || null, tool_root: effectiveRoot || null, resource_ids: boundIds,
+        adaptor_revision: adaptorRevision || undefined,
       });
       setSuggestion({ ...response, changes: { version: response.candidate.template_version, template: response.candidate.template } });
       setModelId(response.candidate.model_id || ""); setTargetId(targets.find(t => t.id === response.candidate.target_id)?.id || "");
@@ -201,6 +213,7 @@ function CompileForm({ entry, preferredTargetId, onSaved }: { entry: InputVersio
         input_policy: "repository", model_id: modelId || null, target_id: targetId || null,
         adjustments: JSON.parse(adjustments), execution,
         datasets_dir: datasetsDir || null, task_path: taskPath || null, tool_root: effectiveRoot || null, resource_ids: boundIds,
+        adaptor_revision: adaptorRevision || undefined,
       });
       setResult(snapshot);
       onSaved();
@@ -233,12 +246,18 @@ function CompileForm({ entry, preferredTargetId, onSaved }: { entry: InputVersio
       </select></label>
       </section>
       <section className="input-fields"><h3>执行环境</h3>
-        {!sharedImage && <div className="input-resource-picker">
+        {chooseResources && <div className="input-resource-picker">
         <ResourceMultiSelect hosts={hosts} value={resourceIds} showChips allowBindingSelection onChange={ids => {
-          setResourceIds(ids); setToolRoot(null); changed();
+          setResourceIds(ids); setToolRoot(null); setAdaptorOverride(""); changed();
         }} />
         {resourceError && <small role="status">{resourceError}</small>}
-      </div>}<label>运行方式<select value={execution} onChange={(e) => { setExecution(e.target.value); setToolRoot(null); changed(); }}><option value="docker">Docker</option><option value="local">执行服务器本机</option></select></label>
+      </div>}<label>运行方式<select value={execution} onChange={(e) => { setExecution(e.target.value); setToolRoot(null); setAdaptorOverride(""); changed(); }}><option value="docker">Docker</option><option value="local">执行服务器本机</option></select></label>
+      <label>适配器版本<select value={adaptorRevision} disabled={!!sharedImage?.adaptor_revision}
+        onChange={e => { setAdaptorOverride(e.target.value); changed(); }}>
+        <option value="">基准默认（{entry.benchmark === "DeepSWE" ? "原生 db6bf10c" : "标准 955089ab"}）</option>
+        <option value={adaptorRevisions.standard}>标准适配器 · 955089ab</option>
+        <option value={adaptorRevisions.native}>原生适配器 · db6bf10c</option>
+      </select></label>
       {!directories.length && <label>AISBench 源码目录<input aria-label="AISBench 源码目录" value={effectiveRoot} readOnly={!!lockedRoot || !!sharedImage} onChange={(e) => { setToolRoot(e.target.value); changed(); }} placeholder="执行环境中的绝对路径" /></label>}
       {!agentDataset ? <label>数据集目录<input aria-label="数据集目录" readOnly={!!sharedImage && !!standardPath("datasets_dir")} value={datasetsDir} onChange={(e) => { setDatasetsDir(e.target.value); changed(); }} /></label> : <label>任务目录<input readOnly={!!sharedImage && !!standardPath("path")} value={taskPath} onChange={(e) => { setTaskPath(e.target.value); changed(); }} placeholder="需与标准锁定路径一致" /></label>}
       {pathIssue && sharedImage && <small role="alert">{pathIssue}</small>}

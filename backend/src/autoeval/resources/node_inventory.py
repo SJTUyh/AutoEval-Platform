@@ -9,6 +9,7 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 
+from autoeval.catalog.adaptor_versions import EXECUTION_ADAPTORS
 from autoeval.resources.models import SSHResourceBinding
 
 Revision = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
@@ -19,6 +20,7 @@ class SharedImage(BaseModel):
     version: str = Field(min_length=1, max_length=128)
     image_id: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     aisbench_revision: Revision
+    adaptor_revision: str | None = Field(default=None, pattern="^(" + "|".join(EXECUTION_ADAPTORS) + ")$")
     harbor_revision: Revision
     tool_root: str = Field(pattern=r"^/[^,]+$")
 

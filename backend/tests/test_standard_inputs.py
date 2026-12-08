@@ -449,8 +449,13 @@ async def test_postgres_concurrent_import_conflict_and_immutable_history():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("revision", "tool_root"), [
+    (None, "/benchmark"),
+    (CURRENT_ADAPTOR, "/opt/autoeval-cache/pier"),
+    (DEEPSWE_ADAPTOR, "/benchmark"),
+])
 async def test_batch_configures_alpha5_and_reuses_named_snapshot(
-    isolated_database_url, tmp_path, monkeypatch
+    isolated_database_url, tmp_path, monkeypatch, revision, tool_root
 ):
     from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -465,8 +470,10 @@ async def test_batch_configures_alpha5_and_reuses_named_snapshot(
         "image_id": "sha256:" + "9" * 64,
         "aisbench_revision": "a" * 40,
         "harbor_revision": "b" * 40,
-        "tool_root": "/benchmark",
+        "tool_root": tool_root,
     }
+    if revision:
+        shared["adaptor_revision"] = revision
     inventory = tmp_path / "nodes.json"
     inventory.write_text(
         json.dumps(
@@ -550,6 +557,8 @@ async def test_batch_configures_alpha5_and_reuses_named_snapshot(
             async with app.state.sessions() as session, session.begin():
                 saved = await session.get(StandardInputCompilation, identifier)
                 assert saved.payload["source_revision"] == source.revision
+                assert saved.payload["adaptor_revision"] == (revision or DEEPSWE_ADAPTOR)
+                assert saved.payload["config"]["params"]["ais_bench_root"] == tool_root
                 assert saved.payload["config"]["params"]["agent_name"] == "mini-swe-agent"
                 config = saved.payload["config"]["params"]["agent_kwargs"]["config"]
                 assert config["agent"]["step_limit"] == 500
@@ -573,11 +582,30 @@ async def test_batch_configures_alpha5_and_reuses_named_snapshot(
                 "data"
             ]
             assert preview["preview"]["input_ready"]
+            assert preview["candidate"]["adaptor_revision"] == (revision or DEEPSWE_ADAPTOR)
+            assert preview["candidate"]["tool_root"] == tool_root
+            if revision:
+                for override in [
+                    {"adaptor_revision": DEEPSWE_ADAPTOR if revision == CURRENT_ADAPTOR else CURRENT_ADAPTOR},
+                    {"tool_root": "/wrong-root"},
+                ]:
+                    rejected = await client.post(base + f"/{entry_id}/compile", json={**draft, **override})
+                    assert rejected.status_code == 422
+            else:
+                override = await client.post(base + f"/{entry_id}/autocomplete", json={
+                    **draft, "adaptor_revision": CURRENT_ADAPTOR,
+                })
+                assert override.json()["data"]["candidate"]["adaptor_revision"] == CURRENT_ADAPTOR
             manual = (await client.post(base + f"/{entry_id}/compile", json=draft)).json()["data"]
             assert manual["id"] == str(identifier)
             assert (
                 len((await client.get(base + f"/{entry_id}")).json()["data"]["compilations"]) == 1
             )
+            legacy = await client.post(base + f"/{entry_id}/compile", json={
+                **draft, "input_policy": "legacy", "tool_root": tool_root,
+            })
+            assert legacy.status_code == 200, legacy.text
+            assert legacy.json()["data"]["adaptor_revision"] == (revision or DEEPSWE_ADAPTOR)
             adjusted = await client.post(
                 base + f"/{entry_id}/compile",
                 json={

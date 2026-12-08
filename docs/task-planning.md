@@ -78,6 +78,7 @@ python -m pip install 'git+https://github.com/SJTUyh/AutoEval-Benchmark-Adaptor@
     "image_id": "sha256:<64 位镜像 ID>",
     "aisbench_revision": "<40 位 AISBench 提交号>",
     "harbor_revision": "<40 位 Harbor 提交号>",
+    "adaptor_revision": "db6bf10c61d28d37da32b1b122ba2c216bc8c3b7",
     "tool_root": "/benchmark"
   },
   "<主节点 UUID>": {
