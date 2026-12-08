@@ -72,6 +72,7 @@ class OutputPreview(ExecutorPreview):
 class JobLogPreview(ExecutorPreview):
     source: Literal["tool.log", "output.log", "archive"]
     sha256: str | None = None
+    archived_at: str | None = None
     truncated: bool = False
 
 

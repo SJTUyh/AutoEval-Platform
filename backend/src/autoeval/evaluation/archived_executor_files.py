@@ -336,6 +336,7 @@ async def archived_job_log(session, settings, run_id, job):
             "end": len(raw),
             "start": len(raw) - len(tail.encode()),
             "source": "archive",
+            "archived_at": artifact.created_at.isoformat(),
             "sha256": log["sha256"],
             "truncated": log.get("truncated", False),
         }

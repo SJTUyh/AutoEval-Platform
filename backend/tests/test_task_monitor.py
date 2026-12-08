@@ -305,6 +305,27 @@ async def test_postgres_monitor_ordering_and_immutable_s3_evidence():
         }
         archived = await task_monitor.archived_log(identifier, request)
         assert archived["data"]["content"] == "fixture"
+        assert datetime.fromisoformat(archived["data"]["archived_at"]).tzinfo is not None
+        from autoeval.evaluation.models import DatasetExecution
+
+        child_id = uuid.uuid4()
+        content = canonical_manifest({
+            "child_id": str(child_id), "run_id": str(identifier),
+            "files": [{"path": "job.log", "content": "first round", "sha256": "b" * 64}],
+        })
+        checksum = __import__("hashlib").sha256(content).hexdigest()
+        key = f"native-artifacts/{identifier}/{checksum}.json"
+        write_manifest(settings, key, content)
+        async with sessions() as session, session.begin():
+            session.add(DatasetExecution(id=child_id, run_id=identifier, task_id="first", payload={}))
+            session.add(UnifiedArtifact(run_id=identifier, collection_key=f"planning-log:{child_id}",
+                                        object_key=key, sha256=checksum, manifest={}))
+        result = await task_monitor.archived_log(identifier, request, round_number=1, shard_id=child_id)
+        assert result["data"]["content"] == "first round"
+        for run_id, number in [(identifier, 2), (other, 1)]:
+            with pytest.raises(HTTPException) as missing:
+                await task_monitor.archived_log(run_id, request, round_number=number, shard_id=child_id)
+            assert missing.value.status_code == 404
         with pytest.raises(HTTPException) as missing:
             await task_monitor.archived_log(other, request)
         assert missing.value.status_code == 404

@@ -59,6 +59,7 @@ async def test_harbor_sample_progress(tmp_path, monkeypatch, total, finished):
         write_trial("foreign", "other-case")
         progress = await planning_transport.read_container_progress(adapter, job)
         assert (progress["finish_count"], progress["total_count"]) == (finished, total)
+        assert progress["finished_case_ids"] == [f"case-{i}" for i in range(finished)]
 
 
 @pytest.mark.parametrize(
@@ -66,6 +67,9 @@ async def test_harbor_sample_progress(tmp_path, monkeypatch, total, finished):
 )
 async def test_publish_partial_snapshot(monkeypatch, source, expected):
     child = SimpleNamespace(id=uuid4(), payload={"samples": [{}] * 5})
+    child.payload = {"dataset": "DeepSWE", "samples": [
+        {"tool_case_id": f"case-{i}", "sample_id": f"sample-{i}"} for i in range(5)
+    ]}
     binding = SimpleNamespace(id=uuid4(), latest={"total_count": None})
     sessions = MagicMock()
     sessions.return_value.__aenter__.return_value.scalar = AsyncMock(return_value=binding)
@@ -79,7 +83,10 @@ async def test_publish_partial_snapshot(monkeypatch, source, expected):
         }
         if source == "harbor_result_files":
             progress["finish_count"] = finished
+            progress["finished_case_ids"] = ["foreign", *[f"datacurve/case-{i}" for i in range(finished)]]
         summary = await planning_observations.publish(sessions, None, uuid4(), child, progress)
+        if source == "harbor_result_files":
+            assert summary["finished_sample_ids"] == [f"sample-{i}" for i in range(finished)]
         binding.latest = save.await_args.args[3]
         assert binding.latest["total_count"] == summary.get("total_count") == expected
 

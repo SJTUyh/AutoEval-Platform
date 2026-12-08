@@ -41,6 +41,7 @@ from autoeval.reporting.case_history import CaseExecutionRecord
 from autoeval.resources.models import TargetBinding
 from autoeval.resources.target_versions import frozen_version_id, snapshot_pin
 from autoeval.resources.targets import execution_url
+from autoeval_runtime.native_predictions import supports_online_badcase
 
 
 class ProbePreflightBlocked(ValueError):
@@ -290,6 +291,15 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
             snapshot = {**first, "task_resources": task_resources, "dataset_checks": [c for r in task_resources.values() for c in r["dataset_checks"]], "supported_datasets": sorted({d for r in task_resources.values() for d in r["supported_datasets"]}), "execution_ready": all(r["execution_ready"] for r in task_resources.values()), "blocking_reasons": sorted({b for r in task_resources.values() for b in r["blocking_reasons"]})}
         else:
             snapshot = await adapter.preflight(checks)
+        tasks_by_id = {item["task_id"]: item for item in inputs["tasks"]}
+        for check in snapshot.get("dataset_checks", []):
+            item = tasks_by_id.get(check.get("task_id"))
+            check["online_badcase_supported"] = bool(
+                item
+                and not check["blocking_reasons"]
+                and check.get("tool_revision") == item["tool"]["revision"]
+                and supports_online_badcase(item["tool"], item["compilation"]["config"])
+            )
         async with sessions() as session, session.begin():
             saved = await artifact(session, settings, "resource", {**inputs, **snapshot})
             result = {"resource_snapshot_id": str(saved.id), **saved.payload}
