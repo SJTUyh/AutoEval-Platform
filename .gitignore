@@ -50,6 +50,7 @@ analysis_out/
 /frontend/*.stdout.log
 /frontend/*.stderr.log
 
-# Keep reviewed MP4 deliverables; raw recordings and duplicate debug captures stay local.
-/deliverables/*.webm
+# Keep large video deliverables local or in external storage; exclude recordings from Git.
+/deliverables/**/*.mp4
+/deliverables/**/*.webm
 /deliverables/langfuse-trace-debug.png

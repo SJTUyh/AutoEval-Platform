@@ -38,7 +38,8 @@ export const taskStatus = (value: string): StatusView => {
   const state = view(TASK_STATES, "info", value);
   if (value === "completed") return { ...state, tone: "success" };
   if (value === "failed") return { ...state, tone: "error" };
-  if (value === "cancelled" || value === "cancelling") return { ...state, tone: "warning" };
+  if (value === "cancelled") return { ...state, tone: "neutral" };
+  if (value === "cancelling" || value === "execution_unresolved") return { ...state, tone: "warning" };
   return state;
 };
 
