@@ -6,11 +6,12 @@ import uuid
 import pytest
 from sqlalchemy import select
 
+from autoeval.catalog.models import Asset, AssetVersion
 from autoeval.infrastructure.config import get_settings
 from autoeval.infrastructure.db import create_database
 from autoeval.infrastructure.models import RunEvent, RunSnapshot
 from autoeval.resources import ResourceBinding, native_smoke
-from autoeval.resources.models import TargetBinding
+from autoeval.resources.models import ResourceProvider, TargetBinding
 
 pytestmark = pytest.mark.skipif(not os.environ.get("AE_INFRA_TEST"), reason="Live SQL/S3 required")
 
@@ -18,12 +19,25 @@ pytestmark = pytest.mark.skipif(not os.environ.get("AE_INFRA_TEST"), reason="Liv
 async def test_native_smoke_records_valid_transitions_without_secret_snapshot(monkeypatch):
     engine, sessions = create_database(get_settings())
     try:
-        async with sessions() as session:
-            target = await session.scalar(
-                select(TargetBinding).where(TargetBinding.remote_model == "deepseek-flash").limit(1)
+        key = "TEST-smoke-" + uuid.uuid4().hex
+        async with sessions() as session, session.begin():
+            model = Asset(asset_key=key, kind="model", name=key)
+            provider = ResourceProvider(name=key, kind="docker_local")
+            session.add_all([model, provider])
+            await session.flush()
+            version = AssetVersion(asset_id=model.id, version="v1", metadata_json={})
+            resource = ResourceBinding(
+                provider_id=provider.id, binding_key=key, version=1, container_id=key, image_id=key
             )
-            resource = await session.scalar(select(ResourceBinding).limit(1))
-            assert target and resource
+            session.add_all([version, resource])
+            await session.flush()
+            target = TargetBinding(
+                model_version_id=version.id,
+                base_url="https://api.deepseek.com",
+                remote_model="deepseek-flash",
+                credential_ref="fixture-only",
+            )
+            session.add(target)
         monkeypatch.setattr(
             native_smoke.FileSecretStore, "get", lambda *args: "fixture-secret-only"
         )
