@@ -39,6 +39,7 @@ from autoeval.planning.preflight_slots import (
 )
 from autoeval.reporting.case_history import CaseExecutionRecord
 from autoeval.resources.models import TargetBinding
+from autoeval.resources.target_versions import frozen_version_id, snapshot_pin
 from autoeval.resources.targets import execution_url
 
 
@@ -431,7 +432,7 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
             maximum = resource.get("max_probe_concurrency")
             if not isinstance(maximum, int) or max(inputs["concurrency"]) > maximum:
                 raise ProbePreflightBlocked("探测并发超过资源允许范围，未提交模型请求")
-        target = await session.get(TargetBinding, inputs["target_id"])
+        target = await session.get(TargetBinding, frozen_version_id(inputs))
         execution_url(target, settings.allowed_model_hosts)
         spec = {
             "kind": "planner_probe",
@@ -490,6 +491,7 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
                 "throughput",
                 {
                     **{k: inputs[k] for k in ("target_id", "resource_id", "resource_kind")},
+                    **snapshot_pin(inputs),
                     "curve": result["result"]["curve"],
                     "source": "probe",
                     "measured_at": datetime.now(UTC).isoformat(),

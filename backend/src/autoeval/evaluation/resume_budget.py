@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from autoeval.billing.models import BudgetAccount, BudgetRequest
 from autoeval.billing.transport import budget_ignored
 from autoeval.resources.models import TargetBinding
+from autoeval.resources.target_versions import frozen_version_id
 from autoeval.resources.targets import execution_url
 
 
@@ -20,7 +21,7 @@ async def follow_up_target_blocker(session, settings, frozen):
     identity = inputs.get("target") or {}
     if not target_id or not identity:
         return "target_unavailable"
-    target = await session.get(TargetBinding, target_id)
+    target = await session.get(TargetBinding, frozen_version_id(inputs))
     if (
         target is None
         or target.remote_model != identity.get("model")

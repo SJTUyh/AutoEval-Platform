@@ -133,6 +133,20 @@ def test_deepswe_preview_preserves_revision_when_submitted_as_json():
     assert pinned["adaptor_revision"] == CURRENT_ADAPTOR
 
 
+def test_recompiling_after_key_rotation_freezes_new_version_with_same_service_id():
+    from autoeval.resources.models import TargetBinding
+
+    service, successor = uuid.uuid4(), uuid.uuid4()
+    entry = discover(bundle())[0]
+    body = CompileInput(target_id=service)
+    endpoint = {"base_url": "https://fixture.invalid", "remote_model": "fixture"}
+    old = compile_config(entry, body, TargetBinding(id=service, **endpoint))
+    new = compile_config(entry, body, TargetBinding(id=successor, service_id=service, **endpoint))
+    assert old["credential_binding"] == {"target_id": str(service), "injection": "runtime-only"}
+    assert new["credential_binding"] == {**old["credential_binding"], "target_version_id": str(successor)}
+    assert new["sha256"] != old["sha256"]
+
+
 def test_compile_freezes_allowed_ssh_resources():
     entry = discover(bundle())[0]
     first, second = uuid.uuid4(), uuid.uuid4()

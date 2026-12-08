@@ -224,22 +224,48 @@ async def test_edit_service_keeps_historical_binding_and_probes(isolated_databas
             saved = await c.patch(f"{path}/{original}", json=change)
             assert saved.status_code == 200
             current = saved.json()["data"]["id"]
-            assert current != original
-            assert (await c.patch(f"{path}/{original}", json=change)).status_code == 409
-            for identifier, archived, configured, model in [
-                (original, True, False, "old"), (current, False, True, "new")
-            ]:
-                page = await c.get(path, params={"target_id": identifier})
-                service, = page.json()["data"]
-                assert (service["archived"], service["credential_configured"]) == (archived, configured)
-                assert service["remote_model"] == model
-                assert "credential_ref" not in service and "fixture-only" not in page.text
+            assert current == original
+            assert (await c.patch(f"{path}/{original}", json=change)).json()["data"]["id"] == original
+            page = await c.get(path, params={"target_id": original, "include_archived": True})
+            service, = page.json()["data"]
+            assert (service["id"], service["remote_model"], service["base_url"]) == (
+                original, "new", change["base_url"]
+            )
+            assert service["credential_configured"] and not service["archived"]
+            assert "credential_ref" not in page.text and "fixture-only" not in page.text
+            async with app.state.sessions() as session:
+                from sqlalchemy import select
+
+                from autoeval.resources.target_versions import current_target
+
+                old = await session.get(TargetBinding, UUID(original))
+                latest = await current_target(session, UUID(original))
+                assert old.superseded and old.remote_model == "old" and not old.credential_ref
+                assert latest.id != old.id and latest.credential_ref == ref
+                probe, = (await session.scalars(select(ConnectionProbe).where(
+                    ConnectionProbe.target_id.in_([old.id, latest.id])
+                ))).all()
+                assert probe.target_id == old.id
             rename = await c.patch(f"{path}/{current}", json={"service_name": "renamed"})
             assert rename.json()["data"]["id"] == current
             rejected = await c.patch(f"{path}/{current}", json={
                 "service_name": "renamed", "base_url": "http://different.invalid/v1"
             })
             assert rejected.status_code == 422
+
+            # Both partial edits address the same public ID. Each sees the last committed version.
+            import asyncio
+            other_ref = (await c.post("/api/autoeval/v1/credentials", json={
+                "value": "other-fixture"
+            })).json()["data"]["credential_ref"]
+            edits = await asyncio.gather(*(
+                c.patch(f"{path}/{original}", json={"service_name": "renamed", **fields})
+                for fields in ({"remote_model": "third"}, {"credential_ref": other_ref})
+            ))
+            assert all(edit.json()["data"]["id"] == original for edit in edits)
+            async with app.state.sessions() as session:
+                latest = await current_target(session, UUID(original))
+                assert (latest.remote_model, latest.credential_ref) == ("third", other_ref)
     finally:
         async with app.state.sessions() as session, session.begin():
             from sqlalchemy import select

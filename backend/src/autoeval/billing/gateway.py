@@ -22,6 +22,7 @@ from autoeval.infrastructure.db import create_database
 from autoeval.infrastructure.models import EvaluationRun
 from autoeval.infrastructure.secrets import FileSecretStore
 from autoeval.resources.models import TargetBinding
+from autoeval.resources.target_versions import frozen_version_id
 from autoeval.resources.targets import execution_url
 
 
@@ -147,9 +148,12 @@ def create_gateway(config_path):
                 or grant["dataset"] not in {t["dataset"] for t in inputs.get("tasks", [])}
             ):
                 raise HTTPException(403, "run_grant_mismatch")
-            target = await db.get(TargetBinding, uuid.UUID(grant["target_id"]))
+            identity = job.target_snapshot if grant["section"] == "analysis" else inputs
+            if identity.get("target_id") != grant["target_id"]:
+                raise HTTPException(403, "run_grant_mismatch")
+            target = await db.get(TargetBinding, uuid.UUID(frozen_version_id(identity)))
             binding = await db.scalar(
-                select(TargetBilling).where(TargetBilling.target_id == target.id)
+                select(TargetBilling).where(TargetBilling.target_id == uuid.UUID(grant["target_id"]))
             )
             price = await db.get(ModelPrice, binding.price_id)
             if (

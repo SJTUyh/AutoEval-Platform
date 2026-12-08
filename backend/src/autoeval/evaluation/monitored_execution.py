@@ -34,6 +34,7 @@ from autoeval.reporting.unified_outputs import archive_output, parse_output
 from autoeval.resources.models import TargetBinding
 from autoeval.resources.monitor_transport import SSHMonitorClient
 from autoeval.resources.ssh_executor import SSHConnection, SSHExecutor
+from autoeval.resources.target_versions import frozen_version_id
 
 MONITOR_LOCK = Path(__file__).resolve().parents[3] / "tool-locks" / "aisbench-monitor.json"
 
@@ -469,7 +470,7 @@ async def execute_monitored_gpqa(run_id: str):
                 if artifact:
                     await asyncio.to_thread(read_manifest, settings, artifact)
                 return {"state": "cancelled"}
-            target = await session.get(TargetBinding, uuid.UUID(frozen["target_id"]))
+            target = await session.get(TargetBinding, uuid.UUID(frozen_version_id(frozen)))
         gateway = Gateway(settings, frozen, run_id)
         identity = frozen["monitor_identity"]
         budget = {

@@ -63,6 +63,7 @@ from autoeval.planning.planning_transport import (
 )
 from autoeval.reporting.unified_outputs import InvalidUnifiedOutput, archive_output
 from autoeval.resources.models import TargetBinding
+from autoeval.resources.target_versions import frozen_version_id
 
 
 async def keep_heartbeat(callback, awaitable, *, interval_seconds=30):
@@ -199,7 +200,7 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
         for child in initial_children:
             if child.launch_sha256 and isinstance(adapters[child.id], (PlanningRemoteContainer, PlanningDocker)):
                 await keep_heartbeat(heartbeat, asyncio.to_thread(save_launch, settings, run_id, child))
-        target = await session.get(TargetBinding, inputs["target_id"])
+        target = await session.get(TargetBinding, frozen_version_id(inputs))
         secret = FileSecretStore(settings.secret_store_path).model_key(target.credential_ref)
     # A replacement activity rechecks the same recorded job after operator repair.
     archive_attempts = {}

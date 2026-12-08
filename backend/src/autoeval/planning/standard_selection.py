@@ -23,7 +23,7 @@ from autoeval.catalog.standard_inputs import (
     version_name,
 )
 from autoeval.infrastructure.responses import Envelope, envelope
-from autoeval.resources.models import TargetBinding
+from autoeval.resources.target_versions import current_target, service_id
 
 router = APIRouter()
 
@@ -61,7 +61,7 @@ def matching_inputs(rows, model, target):
 async def configure_selection(body: ConfigureSelection, request: Request):
     tags = await cached_repository_tags(request.app.state)
     async with request.app.state.sessions() as session, session.begin():
-        target = await session.get(TargetBinding, body.target_id)
+        target = await current_target(session, body.target_id)
         model = (
             await session.scalar(
                 select(Asset)
@@ -107,7 +107,7 @@ async def configure_selection(body: ConfigureSelection, request: Request):
                     row.payload,
                     CompileInput(
                         model_id=model.id,
-                        target_id=target.id,
+                        target_id=service_id(target),
                         resource_ids=body.resource_ids,
                     ),
                 )

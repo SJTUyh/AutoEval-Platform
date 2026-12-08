@@ -12,7 +12,7 @@ import httpx
 import paramiko
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from autoeval.catalog.models import Asset, AssetVersion, ModelConfigBinding
@@ -21,6 +21,7 @@ from autoeval.infrastructure.secrets import FileSecretStore
 from autoeval.resources.models import ConnectionProbe, SSHResourceBinding, TargetBinding
 from autoeval.resources.ssh_executor import SSHExecutor
 from autoeval.resources.ssh_resources import connection_for
+from autoeval.resources.target_versions import current_target, service_id
 
 
 class CredentialInput(BaseModel):
@@ -190,7 +191,7 @@ async def check_connection(target_id: uuid.UUID, request: Request, body: ModelCo
     settings = request.app.state.settings
     try:
         async with request.app.state.sessions() as session:
-            target = await session.get(TargetBinding, target_id)
+            target = await current_target(session, target_id)
             if target is None:
                 raise HTTPException(404, "Target not found")
             resource_id = body.ssh_resource_id if body else None
@@ -275,7 +276,8 @@ async def list_targets(
                     .join(AssetVersion, AssetVersion.id == TargetBinding.model_version_id)
                     .join(Asset, Asset.id == AssetVersion.asset_id)
                     .outerjoin(ModelConfigBinding, ModelConfigBinding.model_asset_id == Asset.id)
-                    .where(TargetBinding.id == target_id if target_id else True)
+                    .where(TargetBinding.superseded.is_(False))
+                    .where(func.coalesce(TargetBinding.service_id, TargetBinding.id) == target_id if target_id else True)
                     .where(
                         True if include_archived or target_id else TargetBinding.archived.is_(False)
                     )
@@ -293,7 +295,7 @@ async def list_targets(
             ).all()
             data = [
                 {
-                    "id": str(t.id),
+                    "id": str(service_id(t)),
                     "model_id": str(model.id),
                     "model_key": model.asset_key,
                     "model_name": model.name,
@@ -333,7 +335,7 @@ class ServiceUpdate(BaseModel):
 @router.patch("/target-bindings/{target_id}")
 async def update_service(target_id: uuid.UUID, body: ServiceUpdate, request: Request):
     async with request.app.state.sessions() as session, session.begin():
-        target = await session.get(TargetBinding, target_id, with_for_update=True)
+        target = await current_target(session, target_id, lock=True)
         if target is None:
             raise HTTPException(404, "Target not found")
         name = body.service_name.strip()
@@ -364,13 +366,17 @@ async def update_service(target_id: uuid.UUID, body: ServiceUpdate, request: Req
             raise HTTPException(422, "服务地址的协议或主机已改变，请为新地址重新填写密钥")
         if kind == "official" and not ref:
             raise HTTPException(422, "官方 API 需要访问密钥")
-        if (url, model, ref) != (target.base_url, target.remote_model, target.credential_ref):
+        old_config = (target.base_url, target.remote_model, target.credential_ref, target.service_kind)
+        if (url, model, ref, kind) != old_config:
             # Workers resolve credentials by binding version, including during recovery.
             # Keep the previous binding and its probes available to frozen runs.
             if target.archived:
                 raise HTTPException(409, "该服务版本已归档，请刷新列表")
             target.archived = True
+            target.superseded = True
+            await session.flush()
             target = TargetBinding(
+                service_id=target_id,
                 model_version_id=target.model_version_id,
                 base_url=url,
                 remote_model=model,
@@ -381,8 +387,7 @@ async def update_service(target_id: uuid.UUID, body: ServiceUpdate, request: Req
         target.service_kind = kind
         target.archived = body.archived
         await session.flush()
-        saved_id = str(target.id)
-    return {"data": {"id": saved_id}, "request_id": request.state.request_id}
+    return {"data": {"id": str(target_id)}, "request_id": request.state.request_id}
 
 
 @router.post("/target-bindings/deduplicate")
@@ -421,7 +426,7 @@ async def deduplicate_services(request: Request):
             )
             if key in groups:
                 target.archived = True
-                removed.append(str(target.id))
+                removed.append(str(service_id(target)))
             else:
                 groups[key] = target.id
     return {

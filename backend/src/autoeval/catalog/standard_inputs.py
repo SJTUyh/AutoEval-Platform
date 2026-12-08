@@ -77,6 +77,7 @@ from autoeval.catalog.standard_environment import repository_environment
 from autoeval.infrastructure.models import Base, Record
 from autoeval.reporting.data_workbench import development
 from autoeval.resources.models import SSHResourceBinding, TargetBinding
+from autoeval.resources.target_versions import current_target, service_id
 
 STANDARD_REPO = "SJTUyh/AutoEval-Standard"
 
@@ -758,7 +759,7 @@ async def autocomplete_input(input_id: uuid.UUID, body: CompileInput, request: R
             if len(candidates) == 1:
                 model = candidates[0]
         model_id = model.id if model else None
-        target = await session.get(TargetBinding, body.target_id) if body.target_id else None
+        target = await current_target(session, body.target_id) if body.target_id else None
         if target:
             version = await session.get(AssetVersion, target.model_version_id)
             if not version or version.asset_id != model_id:
@@ -768,14 +769,14 @@ async def autocomplete_input(input_id: uuid.UUID, body: CompileInput, request: R
                 await session.scalars(
                     select(TargetBinding)
                     .join(AssetVersion, TargetBinding.model_version_id == AssetVersion.id)
-                    .where(AssetVersion.asset_id == model_id)
+                    .where(AssetVersion.asset_id == model_id, TargetBinding.superseded.is_(False))
                 )
             ).all()
             if len(candidates) == 1:
                 target = candidates[0]
         try:
             candidate = repository_body(row.payload, body.model_copy(update={
-                "model_id": model_id, "target_id": target.id if target else None,
+                "model_id": model_id, "target_id": service_id(target) if target else None,
             }))
             candidate = await resolve_environment(session, row, candidate, request)
             preview = compile_config(row.payload, candidate, target)
@@ -809,7 +810,7 @@ async def compile_input(input_id: uuid.UUID, body: CompileInput, request: Reques
         model = await session.get(Asset, body.model_id) if body.model_id else None
         if body.model_id and (not model or model.kind != "model"):
             raise HTTPException(422, "Select a registered model")
-        target = await session.get(TargetBinding, body.target_id) if body.target_id else None
+        target = await current_target(session, body.target_id) if body.target_id else None
         target_version = (
             await session.get(AssetVersion, target.model_version_id) if target else None
         )
