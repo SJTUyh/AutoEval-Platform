@@ -28,7 +28,7 @@ type Options = {
   curves: { id: string; target_id: string; resource_id: string; resource_kind: string; measured_at: string }[];
 };
 type DatasetEnvironmentPreview = components["schemas"]["DatasetEnvironmentPreview"];
-type DatasetCheck = { execution_mode?: string; image_id?: string; readonly_mounts?: (string | { source: string; target: string })[]; preflight_evidence?: PreflightEvidence; task_id: string; assigned_resource_id?: string; dataset: string; data_path: string | null; tool_revision: string | null; expected_tool_revision: string; blocking_reasons: string[]; warnings?: string[] };
+type DatasetCheck = { online_badcase_supported?: boolean; execution_mode?: string; image_id?: string; readonly_mounts?: (string | { source: string; target: string })[]; preflight_evidence?: PreflightEvidence; task_id: string; assigned_resource_id?: string; dataset: string; data_path: string | null; tool_revision: string | null; expected_tool_revision: string; blocking_reasons: string[]; warnings?: string[] };
 const preflightReasons: Record<string, string> = {
   dataset_mount_content_mismatch: "AISBench 配置所需的数据文件缺失、为空或位于登记挂载以外",
   dataset_resource_mismatch: "执行配置未绑定所选节点",
@@ -263,17 +263,19 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const maxParallel = Math.max(1, Math.min(enabled.length, 4));
   const parallel = Math.min(requestedParallel, maxParallel);
   const allParallel = parallel > 1 && parallel === enabled.length;
+  const accuracyDatasets: string[] = enabled.filter(d => d === "GPQA" || d === "MMMU-Pro");
+  const badcaseAvailable = accuracyDatasets.length > 0 && preflight?.state === "completed"
+    && preflight.result?.execution_ready === true && accuracyDatasets.every(dataset =>
+      preflight.result?.dataset_checks?.some(check => check.dataset === dataset && check.online_badcase_supported === true));
   const payload = { target_id: target, resource_id: resource, resource_kind: resourceKind,
     resource_ids: resourceIds,
     throughput_profile_id: curve || null, dataset_concurrency: parallel, recommend: false,
     tasks: enabled.filter(d => datasets.includes(d) && selection[d]?.compilation && selection[d]?.manifest).map(d => ({
       task_id: d.replaceAll("-", "_"), dataset: d, concurrency: concurrency[d] ?? null, compilation_id: selection[d].compilation, manifest_id: selection[d].manifest,
       // The switch is per task: only precision datasets may carry it.
-      online_badcase: onlineBadcase && (d === "GPQA" || d === "MMMU-Pro"),
+      online_badcase: onlineBadcase && badcaseAvailable && accuracyDatasets.includes(d),
     })) };
   const fingerprint = JSON.stringify(payload);
-  // Online detection is precision-only; never carry the switch onto Agent datasets.
-  useEffect(() => { if (!enabled.some(d => d === "GPQA" || d === "MMMU-Pro")) setOnlineBadcase(false); }, [enabled]);
   const requestedCheck = useRef("");
   const preflightFingerprint = JSON.stringify({
     target_id: target, resource_id: resource, resource_kind: resourceKind, resource_ids: resourceIds,
@@ -281,6 +283,10 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       task_id, dataset, compilation_id, manifest_id,
     })).sort((a, b) => a.task_id.localeCompare(b.task_id)),
   });
+  useEffect(() => { setOnlineBadcase(false); }, [preflightFingerprint]);
+  useEffect(() => {
+    if (preflight?.state === "completed" && !badcaseAvailable) setOnlineBadcase(false);
+  }, [preflight?.state, badcaseAvailable]);
   useEffect(() => {
     generation.current++; if (job) setStaleEstimate(true); setJob(null); setAdviceJob(null);
   }, [fingerprint]);
@@ -334,7 +340,6 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const validLevels = probeLevels.length > 0 && probeLevels.every((n, i) => Number.isInteger(n) && n >= 1 && n <= 64 && (i === 0 || n > probeLevels[i - 1]));
   const requestBudget = 2 * probeLevels.reduce((sum, n) => sum + Math.max(2, n), 0);
   const incomplete = enabled.some(d => !selection[d]?.compilation || !selection[d]?.manifest);
-  const accuracyEnabled = enabled.some(d => d === "GPQA" || d === "MMMU-Pro");
   const ready = !!target && !!resource && payload.tasks.length > 0 && !incomplete;
   const report = job?.state === "completed" ? job.result?.report : undefined;
   const advice = adviceJob?.state === "completed" ? adviceJob.result?.report : undefined;
@@ -666,8 +671,8 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       </section>)}
       <section className="strategy-card" aria-label="在线 badcase 检测">
         <div className="strategy-card-heading"><h3>在线 badcase 检测</h3><span>可选 · 默认关闭</span></div>
-        <label className="inline"><input type="checkbox" aria-label="启用在线 badcase 检测" checked={onlineBadcase} disabled={busy || !accuracyEnabled} onChange={e => setOnlineBadcase(e.target.checked)} />启用在线 badcase 检测</label>
-        <p className="strategy-help">{accuracyEnabled ? "执行中检测模型输出循环/复读并打标，不中断生成、不改变评分口径；命中计数与明细将在任务详情的执行进度和监控中展示。" : "仅精度测评数据集（GPQA、MMMU-Pro）支持在线检测；Agent 数据集请在启用前移除。"}</p>
+        <label className="inline"><input type="checkbox" aria-label="启用在线 badcase 检测" checked={onlineBadcase && badcaseAvailable} disabled={busy || !badcaseAvailable} onChange={e => setOnlineBadcase(e.target.checked)} />启用在线 badcase 检测</label>
+        <p className="strategy-help">{badcaseAvailable ? "为所选精度任务标记循环或复读，命中样本可在任务监控中查看。" : !accuracyDatasets.length ? "仅 GPQA 和 MMMU-Pro 精度任务可使用此选项。" : preflight?.result?.execution_ready ? "所选精度任务的工具版本或模型配置尚未验证支持检测，可继续普通测评。" : "请先完成所选精度任务的环境检查。"}</p>
       </section>
     </div>
     <details className="planning-throughput"><summary>吞吐曲线与主动探测<span>高级设置 · 可使用已有曲线或发起真实探测</span></summary><div className="probe-content"><h3>主动探测</h3><div className="probe-fields">

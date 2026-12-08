@@ -83,4 +83,4 @@ python -m autoeval.reporting.recover_results RUN_UUID --recover-mounted-output -
 
 ## 报告列表与证据校验
 
-报告管理和首页通过 `GET /api/autoeval/v1/reports?summary_only=true&evidence_check=deferred` 读取归档摘要。列表中的归档准确率对应报告生成时的成绩，证据状态为 `not_checked`（待校验）。详情和录入有效历史时会实时读取并核验证据。默认查询模式 `live` 返回当前校验结果，数据工作台继续使用该模式。
+报告管理和首页通过 `GET /api/autoeval/v1/reports?summary_only=true&evidence_check=deferred` 读取归档摘要。列表中的归档准确率对应报告生成时的成绩，证据状态为 `not_checked`（待校验）。详情和录入有效历史时会实时读取并核验证据。管理员可显式确认将已完成的真实精度测评的部分有效报告录入历史；接口需传 `decision=approve` 和 `accept_partial=true`。审核保留原始有效性，并在审计中记录确认。Badcase 历史对比使用已核验且有评分的样本。默认查询模式 `live` 返回当前校验结果，数据工作台继续使用该模式。

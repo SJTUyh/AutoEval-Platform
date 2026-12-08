@@ -7,28 +7,24 @@ import pytest
 from playwright.sync_api import expect
 
 
-def test_preflight_blocks_requires_confirmation_and_invalidates(browser_page):
+def test_preflight_blocks_submission_and_invalidates_on_input_change(browser_page):
     page, url, _ = browser_page
     page.add_init_script(path=Path(__file__).with_name("preflight.js"))
     page.goto(url + "/#console")
-    def choose(label, value):
-        select = page.get_by_label(label, exact=True)
-        select.locator("xpath=ancestor::details[1]").locator("summary").click()
-        select.select_option(value)
-    choose("控制台模型服务", "target-1")
-    choose("控制台执行资源", "resource-1")
-    check = page.get_by_role("button", name="检查服务、资源与配置", exact=True)
-    submit = page.get_by_role("button", name="发起测评", exact=True)
-    check.click()
-    expect(page.get_by_text("资源未就绪", exact=False)).to_be_visible()
+    page.get_by_label("规划模型服务", exact=True).click()
+    page.get_by_text("deepseek-flash", exact=True).click()
+    dataset = page.get_by_role("checkbox", name="启用 GPQA", exact=True)
+    dataset.check()
+    summary = page.get_by_role("complementary", name="任务摘要")
+    submit = summary.get_by_role("button", name="提交测评", exact=True)
+    page.get_by_role("button", name="环境检查", exact=True).click()
+    expect(summary.get_by_text("存在阻塞", exact=True)).to_be_visible()
     expect(submit).to_be_disabled()
     page.evaluate("window.hostReady = true")
-    check.click()
-    expect(page.get_by_text("容器就绪", exact=False)).to_be_visible()
-    expect(submit).to_be_disabled()
-    page.locator(".submission-review input[type=checkbox]").check()
+    page.get_by_role("button", name="重新检查", exact=True).click()
+    expect(summary.get_by_text("1/1 通过", exact=True)).to_be_visible()
     expect(submit).to_be_enabled()
-    choose("控制台执行资源", "resource-2")
+    dataset.uncheck()
     expect(submit).to_be_disabled()
     assert page.evaluate("window.generated") == 0
 
@@ -215,7 +211,7 @@ def test_non_real_report_does_not_offer_analysis_start(browser_page):
 
 def test_dataset_parallel_strategy_and_summary(browser_page):
     page, url, _ = browser_page
-    page.route("**/api/**", lambda route: route.fulfill(json={"data": [], "next_offset": None}))
+    page.add_init_script(path=Path(__file__).with_name("preflight.js"))
     page.goto(url + "/#console")
     table = page.locator(".planning-table")
     checkboxes = table.get_by_role("checkbox")

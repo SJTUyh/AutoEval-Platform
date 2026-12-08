@@ -1,3 +1,4 @@
+import { reviewDecision } from "./reportReview";
 import { formatAccuracy, formatScore } from "../../shared/format";
 import { ReportHint } from "./ReportHint";
 import { validityLabels } from "../../shared/status";
@@ -169,12 +170,14 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
   if (report.task_type === "performance") return <PerformanceReport report={report} back={() => go("reports")} />;
 
   const review = async () => {
+    const decision = reviewDecision(report.review_status, report.validity, report.summary.failed_samples);
+    if (!decision) return;
     setReviewing(true);
     setReviewError("");
     try {
       const result = await apiPost<{ review_status: string }>(
         `/reports/${report.id}/review`,
-        { decision: report.review_status === "approved" ? "revoke" : "approve" },
+        decision,
       );
       setReport((current) =>
         current ? { ...current, review_status: result.review_status } : current,
@@ -227,7 +230,7 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
         </div>
         <div className="precision-actions">
           <span className="muted">有效历史 · {report.review_status === "approved" ? "已录入" : report.review_status === "revoked" ? "已撤销" : "未录入"}</span>
-          <button onClick={review} disabled={reviewing || (report.review_status !== "approved" && (report.evidence_status !== "verified" || report.validity !== "complete"))}>
+          <button onClick={review} disabled={reviewing || (report.review_status !== "approved" && (report.execution_origin !== "real" || report.evidence_status !== "verified" || !["partial", "complete"].includes(report.validity)))}>
             {report.review_status === "approved" ? "撤销有效历史" : "录入为有效历史"}
           </button>
           <a className="primary button" href={`#run/${report.run_id}`}>查看任务</a>

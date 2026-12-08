@@ -63,6 +63,7 @@ from autoeval.planning.planning_transport import (
 )
 from autoeval.reporting.unified_outputs import InvalidUnifiedOutput, archive_output
 from autoeval.resources.models import TargetBinding
+from autoeval.resources.target_versions import frozen_version_id
 
 
 async def keep_heartbeat(callback, awaitable, *, interval_seconds=30):
@@ -199,7 +200,7 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
         for child in initial_children:
             if child.launch_sha256 and isinstance(adapters[child.id], (PlanningRemoteContainer, PlanningDocker)):
                 await keep_heartbeat(heartbeat, asyncio.to_thread(save_launch, settings, run_id, child))
-        target = await session.get(TargetBinding, inputs["target_id"])
+        target = await session.get(TargetBinding, frozen_version_id(inputs))
         secret = FileSecretStore(settings.secret_store_path).model_key(target.credential_ref)
     # A replacement activity rechecks the same recorded job after operator repair.
     archive_attempts = {}
@@ -608,6 +609,10 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                         "tool": child.payload["tool"],
                         "credential": execution_secret,
                         **(
+                            {"http_endpoint": frozen["http_endpoint"]}
+                            if frozen.get("http_endpoint") and not route else {}
+                        ),
+                        **(
                             {"harbor_dispatch_contract": harbor_contract} if harbor_contract else {}
                         ),
                         **({"case_contract": contract} if contract else {}),
@@ -792,6 +797,12 @@ async def archive_terminal_child(
             archive_receipt(child.payload, unified["cases"], state, collected.get("tool_exit_code"))
             if "expected_cases" in summary else None
         )
+        warnings = [
+            name for name in ("harbor_evidence_unavailable", "job_output_previews_unavailable")
+            if name in (collected.get("collection_errors") or [])
+        ]
+        if warnings:
+            summary["collection_errors"] = warnings
         if receipt:
             summary["execution_receipt"] = receipt
         if collected.get("tool_exit_code", 0) != 0:

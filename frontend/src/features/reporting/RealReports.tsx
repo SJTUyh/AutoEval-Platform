@@ -1,3 +1,4 @@
+import { reviewDecision } from "./reportReview";
 import { UpdatedTime } from "../../shared/ui/UpdatedTime";
 import { formatAccuracy } from "../../shared/format";
 import { validityLabels } from "../../shared/status";
@@ -26,7 +27,7 @@ function reviewUnavailable(row: Report) {
   if (row.review_status === "approved") return "";
   if (row.execution_origin === "simulation") return "模拟报告不参与有效历史评审。";
   if (!["verified", "not_checked"].includes(row.evidence_status)) return "原始证据不可用。";
-  if (row.validity !== "complete") return "仅完整报告可参与有效历史评审。";
+  if (!["complete", "partial"].includes(row.validity)) return "报告缺少可审核的有效结果。";
   return "";
 }
 
@@ -186,11 +187,12 @@ export function RealReports({ reportId, open }: { reportId?: string; open: (id: 
   }
 
   const review = async (row: Report) => {
-    const decision = row.review_status === "approved" ? "revoke" : "approve";
+    const decision = reviewDecision(row.review_status, row.validity, row.summary.failed_samples);
+    if (!decision) return;
     setReviewing(row.id);
     setMessage("");
     try {
-      await apiPost(`/reports/${row.id}/review`, { decision });
+      await apiPost(`/reports/${row.id}/review`, decision);
       setRefresh((value) => value + 1);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "审核状态更新失败");

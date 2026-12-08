@@ -9,6 +9,7 @@ import httpx
 import pytest
 from sqlalchemy import select
 
+from autoeval.catalog.models import Asset, AssetVersion
 from autoeval.catalog.standard_inputs import digest
 from autoeval.entrypoints.api import create_app
 from autoeval.evaluation.models import CapacityLease, DatasetExecution
@@ -85,13 +86,27 @@ class ArtificialAdapter:
         return {"cleaned": True}
 
 
+async def create_test_target(session):
+    key = "TEST-planning-" + uuid.uuid4().hex
+    model = Asset(asset_key=key, kind="model", name=key)
+    session.add(model)
+    await session.flush()
+    version = AssetVersion(asset_id=model.id, version="v1", metadata_json={})
+    session.add(version)
+    await session.flush()
+    target = TargetBinding(
+        model_version_id=version.id, base_url="https://fixture.invalid", remote_model=key,
+        credential_ref="fixture-only",
+    )
+    session.add(target)
+    await session.flush()
+    return target
+
+
 async def seed(app, *, cancelled=False, parallel=2):
     identifier = uuid.uuid4()
     async with app.state.sessions() as session, session.begin():
-        target = await session.scalar(select(TargetBinding).limit(1))
-        assert target is not None, (
-            "Integration environment needs an existing target binding (never called)"
-        )
+        target = await create_test_target(session)
         tasks = []
         for dataset in ("GPQA", "MMMU-Pro", "DeepSWE"):
             tasks.append(
@@ -100,6 +115,11 @@ async def seed(app, *, cancelled=False, parallel=2):
                     "dataset": dataset,
                     "concurrency": 1,
                     "attempts": 1,
+                    "subset_scope": "lite",
+                    "dataset_samples": 1,
+                    "manifest_id": str(uuid.uuid4()),
+                    "manifest_sha256": "a" * 64,
+                    "compilation_id": str(uuid.uuid4()),
                     "samples": [{"sample_id": "TEST-fixture-sample", "tool_case_id": "0"}],
                     "compilation": {
                         "adaptor_revision": "TEST-artificial",
@@ -108,7 +128,7 @@ async def seed(app, *, cancelled=False, parallel=2):
                             "subcommand": "harbor_agent"
                             if dataset == "DeepSWE"
                             else "llm_accuracy",
-                            "params": {},
+                            "params": {"abbr": "TEST-model"},
                         },
                     },
                     "tool": {},
@@ -315,8 +335,7 @@ async def test_running_probe_cancel_is_confirmed_without_resubmission(monkeypatc
         identifier = uuid.uuid4()
         resource_id = uuid.uuid4()
         async with app.state.sessions() as session, session.begin():
-            target = await session.scalar(select(TargetBinding).limit(1))
-            assert target is not None
+            target = await create_test_target(session)
             session.add(
                 PlanningArtifact(
                     kind="resource",
@@ -371,7 +390,7 @@ async def test_running_probe_cancel_is_confirmed_without_resubmission(monkeypatc
             return adapter
 
         monkeypatch.setattr("autoeval.planning.planning_worker.transport", transport)
-        monkeypatch.setattr("autoeval.planning.planning_worker.validate_url", lambda *args: None)
+        monkeypatch.setattr("autoeval.planning.planning_worker.execution_url", lambda *args: None)
         monkeypatch.setattr(
             "autoeval.planning.planning_worker.FileSecretStore.get", lambda *args: "TEST-no-secret"
         )

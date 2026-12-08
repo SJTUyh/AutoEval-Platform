@@ -5347,7 +5347,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/PageEnvelope_ServiceView_"
+                }
               }
             }
           },
@@ -8022,7 +8024,7 @@
             "type": "string",
             "pattern": "^(db6bf10c61d28d37da32b1b122ba2c216bc8c3b7|955089ab32ef696c231d628f5ad0d9da28f430c4|1fb877ace4a087cb805e9a3d5878dcce6349bc35)$",
             "title": "Adaptor Revision",
-            "description": "省略时，DeepSWE 选用原生 Agent 镜像对应的适配器，其他基准沿用其默认适配器。"
+            "description": "优先使用执行镜像登记的适配器。无登记且省略时，DeepSWE 使用原生适配器，其他基准沿用默认版本。"
           },
           "model_id": {
             "anyOf": [
@@ -10473,6 +10475,17 @@
             ],
             "title": "Sha256"
           },
+          "archived_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived At"
+          },
           "truncated": {
             "type": "boolean",
             "title": "Truncated",
@@ -11101,6 +11114,39 @@
           "request_id"
         ],
         "title": "PageEnvelope[SSHNodeView]"
+      },
+      "PageEnvelope_ServiceView_": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ServiceView"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "next_offset",
+          "request_id"
+        ],
+        "title": "PageEnvelope[ServiceView]"
       },
       "Parameters": {
         "properties": {
@@ -12034,6 +12080,11 @@
       },
       "ReviewInput": {
         "properties": {
+          "accept_partial": {
+            "type": "boolean",
+            "title": "Accept Partial",
+            "default": false
+          },
           "decision": {
             "type": "string",
             "enum": [
@@ -12408,6 +12459,43 @@
       },
       "ServiceUpdate": {
         "properties": {
+          "base_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
+          },
+          "remote_model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remote Model"
+          },
+          "credential_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential Ref"
+          },
           "service_kind": {
             "anyOf": [
               {
@@ -12435,11 +12523,103 @@
             "default": false
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "service_name"
         ],
         "title": "ServiceUpdate"
+      },
+      "ServiceView": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "model_id": {
+            "type": "string",
+            "title": "Model Id"
+          },
+          "model_key": {
+            "type": "string",
+            "title": "Model Key"
+          },
+          "model_name": {
+            "type": "string",
+            "title": "Model Name"
+          },
+          "model_version_id": {
+            "type": "string",
+            "title": "Model Version Id"
+          },
+          "model_version": {
+            "type": "string",
+            "title": "Model Version"
+          },
+          "default_config_version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Config Version Id"
+          },
+          "base_url": {
+            "type": "string",
+            "title": "Base Url"
+          },
+          "remote_model": {
+            "type": "string",
+            "title": "Remote Model"
+          },
+          "service_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "local",
+                  "official"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Kind"
+          },
+          "service_name": {
+            "type": "string",
+            "title": "Service Name"
+          },
+          "archived": {
+            "type": "boolean",
+            "title": "Archived"
+          },
+          "credential_configured": {
+            "type": "boolean",
+            "title": "Credential Configured"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "model_id",
+          "model_key",
+          "model_name",
+          "model_version_id",
+          "model_version",
+          "default_config_version_id",
+          "base_url",
+          "remote_model",
+          "service_kind",
+          "service_name",
+          "archived",
+          "credential_configured"
+        ],
+        "title": "ServiceView"
       },
       "SharedImage": {
         "properties": {
@@ -12458,6 +12638,18 @@
             "type": "string",
             "pattern": "^[0-9a-f]{40}$",
             "title": "Aisbench Revision"
+          },
+          "adaptor_revision": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(955089ab32ef696c231d628f5ad0d9da28f430c4|db6bf10c61d28d37da32b1b122ba2c216bc8c3b7)$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adaptor Revision"
           },
           "harbor_revision": {
             "type": "string",

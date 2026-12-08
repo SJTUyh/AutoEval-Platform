@@ -24,7 +24,7 @@ from autoeval.reporting.case_history import (
     finish_attempt,
 )
 from autoeval.resources import ResourceBinding, inspect_executor
-from autoeval.resources.models import TargetBinding
+from autoeval.resources.target_versions import current_target, service_id, version_pin
 from autoeval.resources.targets import validate_url
 
 FIXTURE = {"question": "What is 2 + 2?", "A": "4", "B": "3", "C": "2", "D": "1", "answer": "A"}
@@ -56,7 +56,7 @@ async def run_smoke(target_id, resource_id):
     run_id = None
     try:
         async with sessions() as session:
-            target = await session.get(TargetBinding, target_id)
+            target = await current_target(session, target_id)
             resource = await session.get(ResourceBinding, resource_id)
             if target is None or resource is None:
                 raise ValueError("Registered target and resource required")
@@ -80,7 +80,8 @@ async def run_smoke(target_id, resource_id):
         frozen = {
             "schema_version": "native-smoke.v1",
             "fixture_only": True,
-            "target_id": str(target.id),
+            "target_id": str(service_id(target)),
+            **version_pin(target),
             "model_version_id": str(target.model_version_id),
             "base_url": target.base_url,
             "remote_model": target.remote_model,

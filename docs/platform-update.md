@@ -17,7 +17,7 @@ bash deploy/intranet/update-platform.sh build
 
 ## 二、现场预检
 
-平台机需要 Bash、Python 3、flock 及支持 `up --wait` 的 Docker Compose v2。按实际路径设置以下变量，在同一个 Shell 执行。API_CONTAINER 必须是当前线上 API 实例；脚本从其标签读取项目名、工作目录和有序 Compose 文件，要求部署账户可写该工作目录。沿用启动时的环境变量、profiles 及环境文件。服务名和网关静态挂载按仓库标准布局；外置数据库、外部网关或自定义服务名需要先适配脚本。
+平台机需要 Bash、Python 3、flock 及支持 `up --wait` 的 Docker Compose v2。按实际路径设置以下变量，在同一个 Shell 执行。API_CONTAINER 必须是当前线上 API 实例；脚本从其标签读取项目名、工作目录和有序 Compose 文件，要求部署账户可写该工作目录。脚本按标签顺序复用 Compose 的环境文件。启动时另外传入的环境变量和 profiles 需在当前 Shell 中保留。服务名和网关静态挂载按仓库标准布局；外置数据库、外部网关或自定义服务名需要先适配脚本。
 
 ```bash
 docker ps --format '{{.Names}} {{.Label "com.docker.compose.project"}} {{.Label "com.docker.compose.service"}}'
@@ -34,7 +34,7 @@ check 校验包、架构和提交，导入本地镜像，在新目录解包网�
 ## 三、维护窗口内升级
 
 1. 关闭新任务入口、暂停定时提交，等待在途任务和远程执行结束。保存旧镜像、网页、有效 Compose、受保护配置及历史报告标识。按恢复手册备份并验证可还原的业务库、Temporal 和 S3 对象。检查可用磁盘空间；确认新镜像中的 API 所连接的数据库就是 Compose 的 postgres 服务与下方 DB_NAME 对应的数据库。[备份与隔离恢复](https://github.com/llauren48/AutoEval-Platform/blob/8912940/.skills/deploy-autoeval/references/acceptance-recovery.md)
-2. 在同一维护窗口仅运行一次 apply，保持外层入口处于维护状态。脚本停止网关和列出的业务进程，再新增一份业务库转储并检查归档目录，运行迁移，核对 current 与 head，重建 API、Worker 和网关。基础设施复用现有容器与卷。
+2. 在同一维护窗口仅运行一次 apply，保持外层入口处于维护状态。脚本先将当前 Compose 文件顺序和运行容器的镜像 ID 分别记录到备份目录的 prior-compose-files.txt 和 prior-images.txt，再停止网关和列出的业务进程，再新增一份业务库转储并检查归档目录，运行迁移，核对 current 与 head，重建 API、Worker 和网关。基础设施复用现有容器与卷。
 
 ```bash
 export DB_USER=autoeval DB_NAME=autoeval

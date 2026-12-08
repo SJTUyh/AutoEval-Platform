@@ -109,6 +109,9 @@ def test_frozen_task_uses_explicitly_retained_runtime(inventory):
     task = task_for("GPQA")
     original = execution_template(None, node, task)
     frozen = {**task, "execution_template": original}
+    config["aisbench_runtime"]["adaptor_revision"] = "955089ab32ef696c231d628f5ad0d9da28f430c4"
+    path.write_text(json.dumps(config))
+    assert execution_template(None, node, frozen) == original
     previous = json.loads(path.read_text())
     config["aisbench_runtime"].update(version="v2", image_id="sha256:" + "e" * 64)
     path.write_text(json.dumps(config))

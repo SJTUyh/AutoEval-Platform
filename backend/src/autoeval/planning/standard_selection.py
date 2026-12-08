@@ -8,7 +8,7 @@ from pydantic import Field
 from sqlalchemy import select
 
 from autoeval.catalog.registry import Asset, AssetVersion
-from autoeval.catalog.standard_compilation import BENCHMARKS, compile_config, repository_body
+from autoeval.catalog.standard_compilation import BENCHMARKS, compile_config
 from autoeval.catalog.standard_inputs import (
     STANDARD_REPO,
     CompilationDisplayName,
@@ -23,7 +23,7 @@ from autoeval.catalog.standard_inputs import (
     version_name,
 )
 from autoeval.infrastructure.responses import Envelope, envelope
-from autoeval.resources.models import TargetBinding
+from autoeval.resources.target_versions import current_target, service_id
 
 router = APIRouter()
 
@@ -61,7 +61,7 @@ def matching_inputs(rows, model, target):
 async def configure_selection(body: ConfigureSelection, request: Request):
     tags = await cached_repository_tags(request.app.state)
     async with request.app.state.sessions() as session, session.begin():
-        target = await session.get(TargetBinding, body.target_id)
+        target = await current_target(session, body.target_id)
         model = (
             await session.scalar(
                 select(Asset)
@@ -103,13 +103,8 @@ async def configure_selection(body: ConfigureSelection, request: Request):
                 item.blocking_reasons = ["此记录缺少标准参数原文，请同步标准版本"]
                 continue
             try:
-                candidate = repository_body(
-                    row.payload,
-                    CompileInput(
-                        model_id=model.id,
-                        target_id=target.id,
-                        resource_ids=body.resource_ids,
-                    ),
+                candidate = CompileInput(
+                    model_id=model.id, target_id=service_id(target), resource_ids=body.resource_ids
                 )
                 candidate = await resolve_environment(
                     session, row, candidate, request, registered, automatic=True

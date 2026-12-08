@@ -162,7 +162,10 @@ async def test_archived_log_verifies_job_checksum_and_strips_terminal_codes(monk
     monkeypatch.setattr(
         "autoeval.evaluation.archived_executor_files.read_manifest", lambda *_: bundle
     )
+    stamp = datetime.now(UTC)
+    session.scalar.return_value = SimpleNamespace(created_at=stamp)
     result = await archived_job_log(session, None, run, job)
+    assert result["archived_at"] == stamp.isoformat()
     assert result["source"] == "archive" and result["start"] > 0
     assert result["content"].endswith("结束") and chr(27) not in result["content"]
     bundle["child_id"] = str(uuid4())

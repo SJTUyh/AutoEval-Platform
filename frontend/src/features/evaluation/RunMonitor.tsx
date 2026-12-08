@@ -17,6 +17,7 @@ type OnlineBadcase = {
   wasted_ms_samples?: number | null;
   details?: Record<string, unknown>[] | null;
   collection_error?: string;
+  last_observed_at?: string;
 };
 
 type Monitor = {
@@ -45,7 +46,7 @@ type Monitor = {
   log?: { endpoint: string; sha256: string } | null;
 };
 type Snapshot = { id: string; kind: string; sha256: string; created_at: string; dataset?: string | null; summary?: string; summary_status?: string };
-type ArchivedLog = { content: string; sha256: string; source: string };
+type ArchivedLog = { archived_at?: string; content: string; sha256: string; source: string };
 
 const KIND_LABEL: Record<string, string> = {
   final: "终态已归档",
@@ -96,7 +97,7 @@ function OnlineBadcaseLine({ value }: { value?: OnlineBadcase | null }) {
     <small className="muted" data-testid="online-badcase-line">
       在线 badcase：命中 {count(value.hits)} · 已中止 {count(value.aborted)} · 触顶{" "}
       {count(value.max_out_len_hits)} · 浪费 {count(value.wasted_chars)} 字 /{" "}
-      {durationText(value.wasted_ms, value.wasted_ms_samples, value.hits)}（来自原生预测记录）
+      {durationText(value.wasted_ms, value.wasted_ms_samples, value.hits)}（{value.last_observed_at ? `最后一次原生观测 ${stamp(value.last_observed_at)}` : "来自原生预测记录"}）
     </small>
   );
 }
@@ -107,6 +108,7 @@ function OnlineBadcasePanel({ value }: { value?: OnlineBadcase | null }) {
   return (
     <section className="card stack" aria-label="在线 badcase 检测" data-testid="online-badcase-panel">
       <h4>在线 badcase 检测</h4>
+      {value.last_observed_at && <p className="muted">最后一次原生观测 {stamp(value.last_observed_at)}</p>}
       <dl className="detail-properties">
         <div><dt>命中样本</dt><dd>{count(value.hits)}</dd></div>
         <div><dt>流式中止</dt><dd>{count(value.aborted)}</dd></div>
@@ -503,7 +505,7 @@ export function RunLog({ runId, datasets }: { runId: string; datasets: string[] 
     {logMessage && <p role="status" className="muted">{logMessage}</p>}
     {log && (
       <>
-        <p className="muted">来源：归档作业日志 · SHA-256 {log.sha256.slice(0, 12)} · 读取时已核验完整性。</p>
+        <p className="muted">来源：归档作业日志{log.archived_at && ` · 归档于 ${new Date(log.archived_at).toLocaleString()}`} · SHA-256 {log.sha256.slice(0, 12)} · 读取时已核验完整性。</p>
         <pre className="snapshot monitor-log" data-testid="monitor-log" tabIndex={0} aria-label="归档日志正文">{log.content}</pre>
       </>
     )}

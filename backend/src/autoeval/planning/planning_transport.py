@@ -119,6 +119,7 @@ for path in output.rglob('result.json'):
 print(json.dumps({
     'job_id': root.name, 'source': 'harbor_result_files',
     'finish_count': len(done), 'total_count': len(expected) or None,
+    'finished_case_ids': sorted(done),
     'observed_at': datetime.now(timezone.utc).isoformat(), 'snapshot_kind': 'live',
 }))
 """
@@ -1009,9 +1010,16 @@ def execution_template(settings, resource_id, task):
     family = tool_for(task).name
     config = planning_config(settings)
     frozen = task.get("execution_template")
-    if frozen and (previous := frozen.get("shared_image")) and previous != config.get("aisbench_runtime"):
+    previous = (frozen or {}).get("shared_image")
+
+    def matches_previous(inventory):
+        # The compilation already pins the adaptor, including for pre-registration snapshots.
+        image = inventory.get("aisbench_runtime") or {}
+        return {k: v for k, v in image.items() if k != "adaptor_revision"} == previous
+
+    if previous and not matches_previous(config):
         config = config.get("retained_aisbench", {}).get(previous["version"], {})
-        if config.get("aisbench_runtime") != previous:
+        if not matches_previous(config):
             return None
     node = config.get(str(resource_id), {})
     entries = node.get("executors", {})
@@ -1071,7 +1079,7 @@ def execution_template(settings, resource_id, task):
         template.update(host_docker_helper=entry["host_docker_helper"], shared_trial_workdir=True)
         template["environment"].update(USER="autoeval", LOGNAME="autoeval", BFCL_PROJECT_ROOT="/tmp/autoeval-bfcl")
     if runtime:
-        template["shared_image"] = runtime.model_dump()
+        template["shared_image"] = runtime.model_dump(exclude={"adaptor_revision"})
     helper = entry.get("rootless_docker_helper")
     if helper is not None:
         if (

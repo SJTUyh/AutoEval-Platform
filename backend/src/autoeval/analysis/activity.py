@@ -28,7 +28,8 @@ from autoeval.infrastructure.secrets import FileSecretStore
 from autoeval.reporting.case_history import CaseExecutionRecord
 from autoeval.resources import ResourceBinding, inspect_executor
 from autoeval.resources.native_smoke import invoke
-from autoeval.resources.targets import TargetBinding, validate_url
+from autoeval.resources.target_versions import frozen_version_id
+from autoeval.resources.targets import TargetBinding, execution_url
 
 SAFE_ERROR = re.compile(r"^[A-Z0-9_]{1,64}$")
 
@@ -127,7 +128,7 @@ async def execute_report_analysis(analysis_id: str, retry_count: int = 0):
             snapshot = await session.scalar(
                 select(RunSnapshot).where(RunSnapshot.run_id == job.run_id)
             )
-            target = await session.get(TargetBinding, uuid.UUID(job.target_snapshot["target_id"]))
+            target = await session.get(TargetBinding, uuid.UUID(frozen_version_id(job.target_snapshot)))
             resource = await session.get(
                 ResourceBinding, uuid.UUID(job.target_snapshot["resource_id"])
             )
@@ -143,7 +144,7 @@ async def execute_report_analysis(analysis_id: str, retry_count: int = 0):
                 raise ValueError("Analysis report or snapshot identity changed")
             frozen = job.target_snapshot
             if (
-                str(target.id) != frozen["target_id"]
+                str(target.id) != frozen_version_id(frozen)
                 or str(target.model_version_id) != frozen["model_version_id"]
                 or target.base_url != frozen["base_url"]
                 or target.remote_model != frozen["remote_model"]
@@ -152,7 +153,7 @@ async def execute_report_analysis(analysis_id: str, retry_count: int = 0):
                 or resource.image_id != frozen["image_id"]
             ):
                 raise ValueError("Analysis target or resource identity changed")
-            validate_url(target.base_url, settings.allowed_model_hosts)
+            execution_url(target, settings.allowed_model_hosts)
             attempts = (
                 await session.scalars(
                     select(CaseExecutionRecord)
@@ -269,7 +270,7 @@ async def execute_report_analysis(analysis_id: str, retry_count: int = 0):
         )
         from autoeval.billing.transport import budget_ignored, execution_route
 
-        budget_route = execution_route(settings, job.run_id, target.id, 'analysis', 'analysis',
+        budget_route = execution_route(settings, job.run_id, frozen['target_id'], 'analysis', 'analysis',
                                        ignore_budget=budget_ignored(snapshot.canonical_body))
         if budget_route and getattr(settings, 'analysis_runner', 'native') == 'native':
             raise ValueError('Budgeted analysis requires compatible runner')
@@ -288,6 +289,7 @@ async def execute_report_analysis(analysis_id: str, retry_count: int = 0):
                 "model": target.remote_model,
                 "max_tokens": settings.analysis_max_output_tokens,
                 "api_key": budget_route["api_key"] if budget_route else credential,
+                "local_service": getattr(target, "service_kind", None) == "local",
                 "allowed_hosts": settings.allowed_model_hosts,
             },
         )

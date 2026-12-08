@@ -7,15 +7,21 @@ from autoeval.catalog.adaptor_versions import EXECUTION_ADAPTORS
 from autoeval.catalog.datasets import DatasetManifest, read_manifest
 from autoeval.catalog.standard_inputs import StandardInputCompilation, StandardInputVersion
 from autoeval.planning.planning_engine import PLANNER_REVISION, apply_concurrency, selected_samples
-from autoeval.resources.models import TargetBinding
 from autoeval.resources.node_inventory import checked_aliases, planning_config
+from autoeval.resources.target_versions import (
+    current_target,
+    frozen_version_id,
+    snapshot_pin,
+    version_pin,
+)
+from autoeval_runtime.native_predictions import supports_online_badcase
 
 
 async def target_data(session, target_id):
-    target = await session.get(TargetBinding, target_id)
+    target = await current_target(session, target_id)
     if target is None:
         raise HTTPException(404, "Target not found")
-    return {"base_url": target.base_url, "model": target.remote_model}
+    return {"base_url": target.base_url, "model": target.remote_model, **version_pin(target)}
 
 
 def manifest_dataset_matches(dataset, asset_key):
@@ -23,17 +29,42 @@ def manifest_dataset_matches(dataset, asset_key):
     return asset_key in aliases.get(dataset, {dataset})
 
 
+def configure_online_badcase(params, locks, parent, enabled):
+    kwargs = params.get("generation_kwargs")
+    path = parent + ".online_badcase"
+    if enabled:
+        if kwargs is None:
+            kwargs = params["generation_kwargs"] = {}
+        if not isinstance(kwargs, dict):
+            raise HTTPException(422, "generation_kwargs 必须是对象才能启用在线 badcase 检测")
+        preset = kwargs.get("online_badcase")
+        kwargs["online_badcase"] = {**(preset if isinstance(preset, dict) else {}), "abort": False}
+        # Empty objects are represented as single leaves in a compiled template.
+        abort_path = path + ".abort"
+        if any(key in locks for key in (parent, path, abort_path)):
+            locks.pop(parent, None)
+            locks.pop(path, None)
+            locks[abort_path] = False
+    elif isinstance(kwargs, dict) and "online_badcase" in kwargs:
+        del kwargs["online_badcase"]
+        for key in list(locks):
+            if key == path or key.startswith(path + "."):
+                del locks[key]
+
+
 async def resolve_inputs(session, settings, body, *, preflight=False, preview=False):
     from autoeval.catalog.profiles import resolve_profile
     from autoeval.catalog.registry import Asset, AssetVersion
 
     target = await target_data(session, body.target_id)
+    pin = snapshot_pin(target)
+    target.pop("target_version_id", None)
     from autoeval.planning.schemas import PerformanceTask
 
     if isinstance(body, PerformanceTask):
         from autoeval.evaluation.performance import performance_inputs
 
-        return performance_inputs(settings, body, target)
+        return {**performance_inputs(settings, body, target), **pin}
     try:
         inventory = planning_config(settings)
         aliases = await checked_aliases(session, inventory)
@@ -72,8 +103,11 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
             or compiled.get("adaptor_revision") not in EXECUTION_ADAPTORS
         ):
             raise HTTPException(422, "Compilation is blocked or uses an unsupported adaptor")
-        if (compiled.get("credential_binding") or {}).get("target_id") != str(body.target_id):
+        binding = compiled.get("credential_binding") or {}
+        if binding.get("target_id") != str(body.target_id):
             raise HTTPException(422, "Compilation belongs to another target")
+        if frozen_version_id(binding) != pin.get("target_version_id", str(body.target_id)):
+            raise HTTPException(409, "模型服务配置已更新，请重新编译执行配置")
         source_input = await session.get(StandardInputVersion, compilation.input_id)
         if source_input.benchmark != ("GPQA_Diamond" if spec.dataset == "GPQA" else spec.dataset):
             raise HTTPException(422, "Compilation dataset identity mismatch")
@@ -92,30 +126,23 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
                     422, "Per-case scoring details are required for report evidence"
                 )
             params["dump_eval_details"] = True
-            generation_kwargs = params.get("generation_kwargs")
-            if spec.online_badcase:
-                if generation_kwargs is None:
-                    generation_kwargs = {}
-                if not isinstance(generation_kwargs, dict):
-                    raise HTTPException(
-                        422, "generation_kwargs 必须是对象才能启用在线 badcase 检测"
-                    )
-                params["generation_kwargs"] = generation_kwargs
-                existing = generation_kwargs.get("online_badcase")
-                # Tag only: aborting a streaming request would fail the case and change scoring.
-                generation_kwargs["online_badcase"] = {
-                    **(dict(existing) if isinstance(existing, dict) else {}),
-                    "abort": False,
-                }
-            elif isinstance(generation_kwargs, dict) and "online_badcase" in generation_kwargs:
-                # The platform owns this switch: a submitted template may preset
-                # `abort=true`, which would truncate answers when detection is off.
-                generation_kwargs.pop("online_badcase")
-                compiled["locked_fields"] = {
-                    key: value
-                    for key, value in (compiled.get("locked_fields") or {}).items()
-                    if not key.startswith("params.generation_kwargs.online_badcase")
-                }
+            if spec.online_badcase and not supports_online_badcase(profile.contract, config):
+                raise HTTPException(
+                    422, "当前 AISBench 版本或模型配置尚未验证支持在线 badcase 检测"
+                )
+            locks = compiled.setdefault("locked_fields", {})
+            overrides = params.get("model_overrides") or {}
+            overridden = "generation_kwargs" in overrides
+            configure_online_badcase(
+                params, locks, "params.generation_kwargs", spec.online_badcase and not overridden
+            )
+            if overridden:
+                configure_online_badcase(
+                    overrides,
+                    locks,
+                    "params.model_overrides.generation_kwargs",
+                    spec.online_badcase,
+                )
         if config["subcommand"] == "llm_accuracy" and len(params.get("datasets", [])) != 1:
             raise HTTPException(422, "Each compilation must select exactly one dataset")
         if (spec.dataset in {"DeepSWE", "AutomationBench"}) != (
@@ -250,6 +277,7 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
         )
     return {
         **body.model_dump(mode="json"),
+        **pin,
         "target": target,
         "tasks": tasks,
         "planner_revision": PLANNER_REVISION,

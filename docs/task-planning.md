@@ -78,6 +78,7 @@ python -m pip install 'git+https://github.com/SJTUyh/AutoEval-Benchmark-Adaptor@
     "image_id": "sha256:<64 位镜像 ID>",
     "aisbench_revision": "<40 位 AISBench 提交号>",
     "harbor_revision": "<40 位 Harbor 提交号>",
+    "adaptor_revision": "db6bf10c61d28d37da32b1b122ba2c216bc8c3b7",
     "tool_root": "/benchmark"
   },
   "<主节点 UUID>": {
@@ -169,6 +170,7 @@ PlanInput：target_id、resource_id、resource_kind（customer_ssh）、候选�
 - 作业输入、规划、原始统一输出、归一化证据和最终报告归档到 S3；数据库保存运行索引及查询投影。原始工具数据集/case 标识在归档原文中保留，消费时显式映射到冻结清单。
 - 总预计耗时为 p50，并展示 p10–p90。时间线是最接近 p50 的代表性仿真，终点单列；不能累加数据集时长代替总时长。
 - 实际耗时是平台观测到的子任务执行起止，包含提交、轮询与结果回收开销；父任务总耗时使用最早子任务开始至最晚结束。未知值保留空。
+- DeepSWE 和 AutomationBench 共用 Harbor 容量规则，默认按每个并发 trial 预留 1 GiB 磁盘。`override_storage_mb` 可调高预算。
 - 节点共享容量租约预留 20%，并校验 CPU/内存/磁盘/网段；远程提交意图先持久化。提交响应不确定时只查证，不重新提交，容量租约保留。
 - 子任务失败后继续其他独立任务，保留部分结果，父任务最终失败；不会转换为 Release 批准。新版任务有独立详情和报告投影，不写入旧 GPQA 报告/榜单。
 - 每个子任务登记 MonitorBinding 身份。新路径目前未自动轮询工具 HTTP monitor；显示平台作业状态与实际时长，不以监控状态推断评分。独立的现有监控路径保持原状。

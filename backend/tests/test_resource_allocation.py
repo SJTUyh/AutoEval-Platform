@@ -27,6 +27,23 @@ def test_capacity_uses_assigned_resource_and_preserves_historical_contract():
     assert resource_for_task(a, 'legacy') == a
 
 
+def test_deepswe_disk_admission_respects_explicit_storage_and_network_capacity():
+    from autoeval.evaluation.resource_allocation import demand_for, fits
+
+    params = {}
+    item = {"dataset": "DeepSWE", "concurrency": 32, "compilation": {"config": {"params": params}}}
+    resource = {"cpu_cores": 224, "mem_mb": 1991978, "disk_gb": 672.34, "network_available": 34}
+    assert demand_for(item)["disk"] == 32
+    assert fits(demand_for(item), {}, resource)
+    assert not fits(demand_for(item), {"networks": 3}, resource)
+    params["override_storage_mb"] = 20480
+    assert demand_for(item)["disk"] == 640
+    assert not fits(demand_for(item), {}, resource)
+    params.clear()
+    item["dataset"] = "AutomationBench"
+    assert demand_for(item)["disk"] == 32
+
+
 def test_public_submit_and_preflight_preserve_same_pool():
     resources = [uuid.uuid4(), uuid.uuid4()]
     body = {'resource_id': resources[0], 'resource_kind': 'customer_ssh', 'resource_ids': resources, 'target_id': uuid.uuid4(), 'tasks': [{'task_id':'GPQA','dataset':'GPQA','compilation_id':uuid.uuid4(),'manifest_id':uuid.uuid4()}]}

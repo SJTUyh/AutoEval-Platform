@@ -30,6 +30,7 @@ from autoeval.resources import inspect_executor
 from autoeval.resources.execution_transport import ssh_transport
 from autoeval.resources.models import TargetBinding
 from autoeval.resources.native_smoke import invoke
+from autoeval.resources.target_versions import frozen_version_id
 
 
 async def _verified_report(settings, report, identifier, snapshot):
@@ -114,7 +115,7 @@ async def execute_gpqa_exploration(run_id: str, resume: bool = False):
                 return {"state": "unresolved", "ownership_retained": True}
             initial_state = row.state
             cancelled = row.cancel_requested_at is not None or initial_state == "cancelling"
-            target = await session.get(TargetBinding, uuid.UUID(frozen["target_id"]))
+            target = await session.get(TargetBinding, uuid.UUID(frozen_version_id(frozen)))
             credential_ref = target.credential_ref
             if initial_state == "accepted":
                 row.state = "queued"

@@ -1,8 +1,11 @@
 import hashlib
+import json
+import os
+import uuid
 
 import pytest
 
-from autoeval_runtime.debug_files import binary_preview, masked_slice, text_preview
+from autoeval_runtime.debug_files import binary_preview, browse_job, masked_slice, text_preview
 
 
 @pytest.mark.parametrize("start,end", [(0, 11), (4, 18), (10, 14), (2, 21)])
@@ -41,3 +44,20 @@ def test_config_redacts_escaped_keys_composite_values_and_truncated_json():
         text_preview(text, 0, len(text), len(text))["content"]
         == 'password: "[REDACTED]"\nmax_tokens: 4096'
     )
+
+
+@pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="executor filesystem is POSIX")
+def test_empty_credential_allows_log_and_output_previews(tmp_path):
+    job = tmp_path / str(uuid.uuid4())
+    job.mkdir()
+    (job / "output").mkdir()
+    (job / "output/result.txt").write_text("fixture score")
+    (job / "tool.log").write_text("fixture log")
+    checksum = hashlib.sha256(b"").hexdigest()
+    fingerprint = job / ".redaction.json"
+    fingerprint.write_text(json.dumps({"length": 0, "prefix": checksum, "digest": checksum}))
+    request = {"job": job.name, "path": ""}
+    assert browse_job(tmp_path, {**request, "view": "log"})["content"] == "fixture log"
+    assert browse_job(tmp_path, {**request, "view": "outputs"})["state"] == "directory"
+    fingerprint.write_text(json.dumps({"length": 0, "prefix": "bad", "digest": "bad"}))
+    assert browse_job(tmp_path, {**request, "view": "log"}) == {"state": "protected"}

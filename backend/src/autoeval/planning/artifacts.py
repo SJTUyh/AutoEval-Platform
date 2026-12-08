@@ -43,6 +43,7 @@ async def current_preflight(session, inputs, *, probe_container=None):
                 (
                     r.payload.get("resource_ids", []) == inputs.get("resource_ids", [])
                     and r.payload.get("target_id") == inputs.get("target_id")
+                    and r.payload.get("target_version_id") == inputs.get("target_version_id")
                     and selection_identity(r.payload) == selection_identity(inputs)
                 )
                 if probe_container is None

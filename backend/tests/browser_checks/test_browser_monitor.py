@@ -596,3 +596,38 @@ def test_live_log_and_outputs_in_production(browser_page):
     reads = page.evaluate("window.logReads")
     page.wait_for_timeout(2400)
     assert page.evaluate("window.logReads") == reads
+
+
+def test_running_harbor_lists_finished_samples_before_archive(browser_page):
+    page, url, _ = browser_page
+    page.add_init_script(FIXTURE.read_text(encoding="utf-8") + """
+        window.detail.state = 'running';
+        window.detail.datasets = [{id:'child',dataset:'DeepSWE',state:'running',
+          selected_cases:5,summary:{progress:{finish_count:2,total_count:5,
+          finished_sample_ids:['observed-one','observed-two']}}}];
+    """)
+    page.goto(url + "/#run/fixture-run")
+    expect(page.get_by_text("DeepSWE 已结束的样本（2）", exact=True)).to_be_visible()
+    expect(page.get_by_text("observed-one", exact=True)).to_be_visible()
+    expect(page.get_by_text("observed-two", exact=True)).to_be_visible()
+
+def test_execution_log_selects_a_single_round(browser_page):
+    page, url, _ = browser_page
+    page.add_init_script(FIXTURE.read_text(encoding="utf-8") + """
+        window.detail.current_round = 2;
+        window.detail.state = 'completed';
+        window.liveJobs = [{id:'first', dataset:'DeepSWE', round:1}, {id:'second', dataset:'DeepSWE', round:2}];
+        window.roundLogs = {first:'first job log', second:'second job log'};
+    """)
+    page.goto(url + "/#run/fixture-run")
+    page.get_by_role("button", name="执行日志", exact=True).click()
+    log = page.get_by_test_id("monitor-log")
+    expect(log).to_have_text("second job log")
+    expect(page.get_by_text("归档于", exact=False)).to_be_visible()
+    picker = page.get_by_label("执行作业", exact=True)
+    picker.select_option("first")
+    expect(log).to_have_text("first job log")
+    page.evaluate("delete window.roundLogs.second")
+    picker.select_option("second")
+    expect(page.get_by_text("本次作业暂无可读日志。")).to_be_visible()
+    expect(log).to_have_count(0)

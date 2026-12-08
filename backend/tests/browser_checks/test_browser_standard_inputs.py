@@ -179,9 +179,8 @@ def test_standard_preview_import_mapping_and_compilation_drawers(browser_page, w
             encoding="utf-8"
         )
     )
-    page.add_init_script("window.unified=" + json.dumps(unified))
-    page.add_init_script("window.standardBundle=" + json.dumps(source))
-    page.add_init_script("""(() => {
+    fixture_data = f"window.unified={json.dumps(unified)};window.standardBundle={json.dumps(source)};"
+    page.add_init_script(fixture_data + """(() => {
       window.inputImported = false; window.compiledInput = null; window.snapshots = []; window.forbiddenCalls = [];
       const row = {id:'input-fixture',source_model:'fixture model',benchmark:'GPQA_Diamond',
         revision:window.standardBundle.revision,sha256:'a'.repeat(64),startup_missing:false,
@@ -206,7 +205,7 @@ def test_standard_preview_import_mapping_and_compilation_drawers(browser_page, w
         } else if(p.includes('/standard-inputs/input-fixture')) data={...row,compilations:window.snapshots};
         else if(p.includes('/standard-inputs/filters')) data={revisions:[],models:[],datasets:[]};
         else if(p.includes('/planning/options')) data={compilations:window.snapshots,manifests:[],curves:[]};
-        else if(p.includes('/ssh-resources')) data=window.unified ? [{id:'node', binding_key:'fixture', shared_image:{version:'v1',tool_root:'/opt/aisbench'}, datasets:{GPQA:{mounts:[{source:'/host/gpqa',target:'/data'}]}}}] : ['fixture-a','fixture-a-old','fixture-b'].map(id=>({id,binding_key:id,host:(id==='fixture-a-old'?'fixture-a':id)+'.test',username:'runner',port:22}));
+        else if(p.includes('/ssh-resources')) data=window.unified ? [{id:'node', binding_key:'fixture', shared_image:{version:'v1',tool_root:'/opt/aisbench',adaptor_revision:'955089ab32ef696c231d628f5ad0d9da28f430c4'}, datasets:{GPQA:{mounts:[{source:'/host/gpqa',target:'/data'}]}}}] : ['fixture-a','fixture-a-old','fixture-b'].map(id=>({id,binding_key:id,host:(id==='fixture-a-old'?'fixture-a':id)+'.test',username:'runner',port:22}));
         else if(p.includes('/standard-inputs')) data=window.inputImported?[{...row,latest_compilation:window.snapshots[0]}]:[];
         else if(p.includes('/auth/me')) data={id:'user-1',login:'fixture',display_name:'Fixture admin',role:'admin',provider:'local'};
         else if(p.includes('/system/capabilities')) data={evaluation_enabled:false,data_workbench_enabled:true};
@@ -247,7 +246,10 @@ def test_standard_preview_import_mapping_and_compilation_drawers(browser_page, w
     dialog.get_by_label("模型服务", exact=True).select_option("target-1")
     dialog.get_by_label("允许调整的参数 JSON", exact=True).fill('{"params":{"max_num_workers":1}}')
     save = dialog.get_by_role("button", name="校验并保存输入快照")
+    adaptor = dialog.get_by_label("适配器版本")
     if unified:
+        expect(adaptor).to_be_disabled()
+        expect(adaptor).to_have_value("955089ab32ef696c231d628f5ad0d9da28f430c4")
         expect(dialog.get_by_role("button", name="规划执行资源")).to_have_count(0)
         expect(dialog.get_by_label("AISBench 源码目录")).to_have_value("/opt/aisbench")
         expect(dialog.get_by_label("数据集目录", exact=True)).to_have_value("/data")
@@ -258,6 +260,7 @@ def test_standard_preview_import_mapping_and_compilation_drawers(browser_page, w
         for resource in [first_host, "fixture-b"]:
             dialog.get_by_role("checkbox", name=resource).check()
         dialog.get_by_role("button", name="完成选择").click()
+        adaptor.select_option("db6bf10c61d28d37da32b1b122ba2c216bc8c3b7")
         expect(dialog.get_by_label("fixture-b", exact=True)).to_have_value("/benchmark")
         expect(dialog.locator(".ssh-directory-row")).to_have_count(2)
         dialog.get_by_label(first_host, exact=True).fill("/other")
@@ -282,6 +285,7 @@ def test_standard_preview_import_mapping_and_compilation_drawers(browser_page, w
     dialog.get_by_label("允许调整的参数 JSON", exact=True).fill('{"params":{}}')
     expect(dialog.get_by_role("heading", name="输入字段校验通过")).to_have_count(0)
     assert page.evaluate("window.compiledInput.model_id") == "model-1"
+    assert page.evaluate("window.compiledInput.adaptor_revision") == adaptor.input_value()
     if not unified:
         assert page.evaluate("window.compiledInput.resource_ids") == ["fixture-a", "fixture-a-old", "fixture-b"]
     assert page.evaluate("window.compiledInput.adjustments.params.max_num_workers") == 1

@@ -2449,7 +2449,7 @@ export interface components {
             input_policy: string;
             /**
              * Adaptor Revision
-             * @description 省略时，DeepSWE 选用原生 Agent 镜像对应的适配器，其他基准沿用其默认适配器。
+             * @description 优先使用执行镜像登记的适配器。无登记且省略时，DeepSWE 使用原生适配器，其他基准沿用默认版本。
              */
             adaptor_revision?: string;
             /** Model Id */
@@ -3327,6 +3327,8 @@ export interface components {
             source: "tool.log" | "output.log" | "archive";
             /** Sha256 */
             sha256?: string | null;
+            /** Archived At */
+            archived_at?: string | null;
             /**
              * Truncated
              * @default false
@@ -3534,6 +3536,15 @@ export interface components {
         PageEnvelope_SSHNodeView_: {
             /** Data */
             data: components["schemas"]["SSHNodeView"][];
+            /** Next Offset */
+            next_offset: number | null;
+            /** Request Id */
+            request_id: string;
+        };
+        /** PageEnvelope[ServiceView] */
+        PageEnvelope_ServiceView_: {
+            /** Data */
+            data: components["schemas"]["ServiceView"][];
             /** Next Offset */
             next_offset: number | null;
             /** Request Id */
@@ -3895,6 +3906,11 @@ export interface components {
         /** ReviewInput */
         ReviewInput: {
             /**
+             * Accept Partial
+             * @default false
+             */
+            accept_partial: boolean;
+            /**
              * Decision
              * @enum {string}
              */
@@ -4011,6 +4027,12 @@ export interface components {
         };
         /** ServiceUpdate */
         ServiceUpdate: {
+            /** Base Url */
+            base_url?: string | null;
+            /** Remote Model */
+            remote_model?: string | null;
+            /** Credential Ref */
+            credential_ref?: string | null;
             /** Service Kind */
             service_kind?: ("local" | "official") | null;
             /** Service Name */
@@ -4021,6 +4043,35 @@ export interface components {
              */
             archived: boolean;
         };
+        /** ServiceView */
+        ServiceView: {
+            /** Id */
+            id: string;
+            /** Model Id */
+            model_id: string;
+            /** Model Key */
+            model_key: string;
+            /** Model Name */
+            model_name: string;
+            /** Model Version Id */
+            model_version_id: string;
+            /** Model Version */
+            model_version: string;
+            /** Default Config Version Id */
+            default_config_version_id: string | null;
+            /** Base Url */
+            base_url: string;
+            /** Remote Model */
+            remote_model: string;
+            /** Service Kind */
+            service_kind: ("local" | "official") | null;
+            /** Service Name */
+            service_name: string;
+            /** Archived */
+            archived: boolean;
+            /** Credential Configured */
+            credential_configured: boolean;
+        };
         /** SharedImage */
         SharedImage: {
             /** Version */
@@ -4029,6 +4080,8 @@ export interface components {
             image_id: string;
             /** Aisbench Revision */
             aisbench_revision: string;
+            /** Adaptor Revision */
+            adaptor_revision?: string | null;
             /** Harbor Revision */
             harbor_revision: string;
             /** Tool Root */
@@ -7650,7 +7703,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["PageEnvelope_ServiceView_"];
                 };
             };
             /** @description Validation Error */

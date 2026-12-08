@@ -1,3 +1,4 @@
+import { reviewDecision } from "./reportReview";
 import { formatScore } from "../../shared/format";
 import { ReportHint } from "./ReportHint";
 import { ArrowUpRight, Download } from "lucide-react";
@@ -298,12 +299,14 @@ export function BadcaseComparison({
 
   const toggleReview = async () => {
     if (!data) return;
+    const decision = reviewDecision(reviewStatus, data.report.validity);
+    if (!decision) return;
     setReviewing(true);
     setMessage("");
     try {
       const result = await apiPost<{ review_status: string }>(
         `/reports/${data.report_id}/review`,
-        { decision: reviewStatus === "approved" ? "revoke" : "approve" },
+        decision,
       );
       setData((current) =>
         current
@@ -398,8 +401,8 @@ export function BadcaseComparison({
                 onClick={toggleReview}
                 disabled={
                   reviewing ||
-                  data.report.validity !== "complete" ||
-                  data.report.evidence_status !== "verified"
+                  (reviewStatus !== "approved" &&
+                    (!["complete", "partial"].includes(data.report.validity) || data.report.evidence_status !== "verified"))
                 }
               >
                 {reviewStatus === "approved" ? "撤销有效历史" : "录入为有效历史"}
