@@ -3327,6 +3327,8 @@ export interface components {
             source: "tool.log" | "output.log" | "archive";
             /** Sha256 */
             sha256?: string | null;
+            /** Archived At */
+            archived_at?: string | null;
             /**
              * Truncated
              * @default false

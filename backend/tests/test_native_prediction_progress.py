@@ -114,9 +114,9 @@ async def test_nonzero_slice_uses_original_ids_for_intent_and_results(tmp_path, 
     assert unified["cases"] == [{"case_id": "4", "native_case_id": "0"}]
 
 
-@pytest.mark.parametrize("has_predictions", [True, False])
+@pytest.mark.parametrize(("has_predictions", "detection"), [(True, True), (True, False), (False, False)])
 def test_runtime_publishes_observed_counts_and_archives_native_files_without_models(
-    tmp_path, monkeypatch, has_predictions
+    tmp_path, monkeypatch, has_predictions, detection
 ):
     import sys
     import time
@@ -144,7 +144,7 @@ def test_runtime_publishes_observed_counts_and_archives_native_files_without_mod
             path = output / "predictions/model-run/tmp/current.jsonl"
             path.parent.mkdir(parents=True, exist_ok=True)
             if has_predictions:
-                path.write_text("\n".join(json.dumps(row(i)) for i in range(min(self.calls, 3))))
+                path.write_text("\n".join(json.dumps(row(i, online_badcase={"reason": "short_cycle"})) for i in range(min(self.calls, 3))))
             if self.calls == 4:
                 (output / "unified_result.json").write_text("{}")
                 self.returncode = 0
@@ -159,11 +159,12 @@ def test_runtime_publishes_observed_counts_and_archives_native_files_without_mod
         {
             "kind": "adaptor",
             "credential": "runtime-only",
-            "tool": {},
+            "tool": {"family": "aisbench", "revision": "72ea50d3f5219045d0e4f1380373fd9cfa9838d1"},
             "case_contract": contract(),
             "compilation": {
                 "adaptor_revision": runtime.ADAPTOR_REVISION,
-                "config": {"subcommand": "llm_accuracy", "params": {"ais_bench_root": str(tmp_path)}},
+                "config": {"subcommand": "llm_accuracy", "params": {"ais_bench_root": str(tmp_path), "model_type": "vllm_api_general_chat",
+                    **({"generation_kwargs": {"online_badcase": {"abort": False}}} if detection else {})}},
             },
         },
     )
@@ -174,6 +175,11 @@ def test_runtime_publishes_observed_counts_and_archives_native_files_without_mod
         and final["total_count"] == 3
         and final["snapshot_kind"] == "final"
     )
+    if detection:
+        assert [p["online_badcase"]["hits"] for p in seen] == [1, 2, 3]
+        assert final["online_badcase"]["hits"] == 3
+    else:
+        assert "online_badcase" not in final
     assert final["process_id"] == 1234
     assert bool(result["native_files"]) is has_predictions
     assert result["tool_exit_code"] == 0

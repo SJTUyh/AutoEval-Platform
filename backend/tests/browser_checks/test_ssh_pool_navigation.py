@@ -7,6 +7,14 @@ import pytest
 from playwright.sync_api import expect, sync_playwright
 
 
+def mock_signed_in_api(page, mock):
+    page.route("**/api/autoeval/v1/**", mock)
+    page.route("**/api/autoeval/v1/auth/me", lambda route: route.fulfill(json={"data": {
+        "id": "fixture-user", "login": "fixture", "display_name": "Fixture User",
+        "provider": "local", "role": "superadmin", "email": None, "avatar_url": None,
+    }}))
+
+
 def test_legacy_host_has_one_row_and_one_choice(browser_page):
     page, url, _ = browser_page
     login = "tester@worker.test:22"
@@ -49,7 +57,7 @@ def test_legacy_host_has_one_row_and_one_choice(browser_page):
             data = {"id": "check", "state": "completed", "result": {"dataset_checks": []}}
         route.fulfill(json={"data": data, "next_offset": None})
 
-    page.route("**/api/autoeval/v1/**", mock)
+    mock_signed_in_api(page, mock)
     page.goto(url + "/#config/ssh-pool")
     table = page.get_by_role("table")
     expect(table.get_by_role("row")).to_have_count(6)
@@ -85,6 +93,8 @@ def test_legacy_host_has_one_row_and_one_choice(browser_page):
 def test_unified_pool_and_dataset_preview(browser_page):
     page, url, _ = browser_page
     previews = []
+    detector_supported = False
+    submitted = []
     image_id = "sha256:" + "a" * 64
     mount = {"source": "/mnt/gpqa", "target": "/data/gpqa"}
     datasets = {"GPQA": "llm_accuracy", "DeepSWE": "harbor_agent"}
@@ -125,11 +135,33 @@ def test_unified_pool_and_dataset_preview(browser_page):
                  "blocking_reasons": [] if d == "GPQA" else ["dataset_mount_missing"]}
                 for task in body["tasks"] for d in [task["dataset"]]
             ]
+        elif path == "/planning/resources/preflight":
+            data = {
+                "id": "check",
+                "state": "completed",
+                "result": {
+                    "execution_ready": True,
+                    "supported_datasets": ["GPQA"],
+                    "blocking_reasons": [],
+                    "dataset_checks": [
+                        {
+                            "task_id": "GPQA",
+                            "dataset": "GPQA",
+                            "tool_revision": "a" * 40,
+                            "blocking_reasons": [],
+                            "online_badcase_supported": detector_supported,
+                        }
+                    ],
+                },
+            }
+        elif path == "/evaluation-tasks" and request.method == "POST":
+            submitted.append(request.post_data_json)
+            data = {"run_id": "fixture", "state": "accepted"}
         elif request.method == "POST":
             pytest.fail(f"Unexpected write to {path}")
         route.fulfill(json={"data": data, "next_offset": None})
 
-    page.route("**/api/autoeval/v1/**", mock)
+    mock_signed_in_api(page, mock)
     page.goto(url + "/#config/ssh-pool")
     pool = page.get_by_role("table")
     expect(pool.get_by_role("row")).to_have_count(2)
@@ -146,6 +178,20 @@ def test_unified_pool_and_dataset_preview(browser_page):
     expect(page.get_by_label("DeepSWE 执行配置").locator("..")).to_contain_text("尚未登记此数据集的挂载")
     assert previews[-1]["resource_ids"] == ["node"]
     assert {task["dataset"] for task in previews[-1]["tasks"]} == set(datasets)
+    page.get_by_label("启用 DeepSWE").uncheck()
+    detector = page.get_by_role("checkbox", name="启用在线 badcase 检测")
+    expect(detector).to_be_disabled()
+    submit = page.get_by_role("button", name="提交测评", exact=True)
+    page.get_by_role("button", name="环境检查", exact=True).click()
+    expect(submit).to_be_enabled()
+    expect(detector).to_be_disabled()
+    detector_supported = True
+    page.get_by_role("button", name="重新检查", exact=True).click()
+    expect(detector).to_be_enabled()
+    detector.check()
+    submit.click()
+    expect(page).to_have_url(url + "/#run/fixture")
+    assert submitted[0]["tasks"][0]["online_badcase"] is True
 
 
 @pytest.mark.skipif(not os.getenv("AE_BROWSER_URL"), reason="Explicit local browser URL required")
@@ -235,8 +281,8 @@ def test_add_ssh_node_preserves_planning_form():
         chrome = os.getenv("AE_CHROME_PATH")
         browser = playwright.chromium.launch(**({"executable_path": chrome} if chrome else {}))
         page = browser.new_page(viewport={"width": 1440, "height": 1000})
-        page.route("**/api/autoeval/v1/**", mock)
-        page.goto(os.environ["AE_BROWSER_URL"])
+        mock_signed_in_api(page, mock)
+        page.goto(os.environ["AE_BROWSER_URL"].split("#")[0] + "#console")
         page.get_by_label("规划模型服务", exact=True).click()
         page.get_by_text("Test model", exact=True).click()
         page.get_by_label("启用 GPQA").check()
@@ -300,10 +346,6 @@ def test_preflight_elapsed_and_all_pool_nodes():
     def mock(route):
         path = route.request.url.split("/api/autoeval/v1", 1)[1].split("?")[0]
         data = []
-        if path == "/auth/me":
-            route.fulfill(json={"data": {"id": "fixture-user", "provider": "local", "login": "fixture",
-                                         "display_name": "Fixture User", "role": "superadmin"}})
-            return
         if path == "/target-bindings":
             data = [{"id": "model", "remote_model": "Test model"}]
         elif path == "/planning/options":
@@ -366,7 +408,7 @@ def test_preflight_elapsed_and_all_pool_nodes():
         browser = playwright.chromium.launch(**({"executable_path": chrome} if chrome else {}))
         page = browser.new_page()
         page.clock.install()
-        page.route("**/api/autoeval/v1/**", mock)
+        mock_signed_in_api(page, mock)
         page.goto(os.environ["AE_BROWSER_URL"].split("#")[0] + "#console")
         page.get_by_label("规划模型服务", exact=True).click()
         page.get_by_text("Test model", exact=True).click()
@@ -469,17 +511,20 @@ def test_dataset_environment_waits_for_allocation_and_reports_cleanup():
         chrome = os.getenv("AE_CHROME_PATH")
         browser = playwright.chromium.launch(**({"executable_path": chrome} if chrome else {}))
         page = browser.new_page()
-        page.route("**/api/autoeval/v1/**", mock)
+        mock_signed_in_api(page, mock)
         page.goto(os.environ["AE_BROWSER_URL"].split("#")[0] + "#run/" + run_id)
-        table = page.get_by_role("region", name="数据集执行结果")
-        expect(table).to_contain_text("等待容量")
-        expect(table).to_contain_text("SSH 主机 worker.test")
-        expect(table).not_to_contain_text("容器 ")
+        page.get_by_role("button", name="监控快照", exact=True).click()
+        group = page.get_by_role("region", name="GPQA", exact=True)
+        expect(group.get_by_text("等待容量", exact=True)).to_be_visible()
+        expect(group.get_by_text("worker.test", exact=True)).to_be_visible()
+        expect(group.get_by_text("容器", exact=True)).to_have_count(0)
         run["state"] = "completed"
         child.update(state="succeeded", summary={"observed_cases": 2})
         environment.update(state="cleanup_pending", container_id="0123456789ab")
-        expect(table).to_contain_text("容器 0123456789ab · 待清理")
+        expect(group.get_by_text("0123456789ab", exact=True)).to_be_visible()
+        expect(group.get_by_text("待清理", exact=True)).to_be_visible()
         environment["state"] = "cleaned"
-        expect(table).to_contain_text("容器 0123456789ab · 已回收")
-        expect(table).to_contain_text("2 / 2")
+        expect(group.get_by_text("已回收", exact=True)).to_be_visible()
+        page.get_by_role("button", name="运行概览", exact=True).click()
+        expect(page.get_by_role("region", name="数据集执行结果")).to_contain_text("2 / 2")
         browser.close()

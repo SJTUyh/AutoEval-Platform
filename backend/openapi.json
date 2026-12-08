@@ -10475,6 +10475,17 @@
             ],
             "title": "Sha256"
           },
+          "archived_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived At"
+          },
           "truncated": {
             "type": "boolean",
             "title": "Truncated",

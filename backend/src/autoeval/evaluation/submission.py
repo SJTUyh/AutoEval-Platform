@@ -93,6 +93,13 @@ async def create_run(session, settings, body, execution_plan_id, key, actor="loc
                     409, "Platform owns dataset parallelism; configure max_num_workers=1"
                 )
     for item in inputs["tasks"]:
+        if item.get("online_badcase") and not any(
+            check.get("task_id") == item["task_id"]
+            and check.get("tool_revision") == item["tool"]["revision"]
+            and check.get("online_badcase_supported") is True
+            for check in fresh.payload.get("dataset_checks", [])
+        ):
+            raise HTTPException(409, "请重新预检并确认当前执行器支持在线 badcase 检测")
         if not item.get("execution_template") and not resource_for_task(fresh.payload, item["task_id"]).get("debug_storage"):
             raise HTTPException(409, "请重新预检执行器的持久挂载 /var/lib/autoeval/artifacts")
         if item["dataset"] not in fresh.payload["supported_datasets"] or not fits(

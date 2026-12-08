@@ -5,6 +5,39 @@ import json
 from pathlib import Path
 
 
+def supports_online_badcase(tool, config):
+    # This AISBench revision consumes the tag-only option inside BaseAPIModel.
+    overrides = config.get("params", {}).get("model_overrides") or {}
+    return (
+        tool.get("family") == "aisbench"
+        and tool.get("revision") == "72ea50d3f5219045d0e4f1380373fd9cfa9838d1"
+        and config.get("subcommand") == "llm_accuracy"
+        and isinstance(overrides, dict)
+        and "type" not in overrides
+        and overrides.get("attr", "service") == "service"
+        and config["params"].get("model_type") in ("vllm_api_general_chat", "vllm_api_stream_chat")
+    )
+
+
+def online_badcase_enabled(tool, config):
+    if config.get("subcommand") != "llm_accuracy":
+        return False
+    params = config["params"]
+    kwargs = (params.get("model_overrides") or {}).get(
+        "generation_kwargs", params.get("generation_kwargs")
+    )
+    if not isinstance(kwargs, dict) or "online_badcase" not in kwargs:
+        return False
+    tag = kwargs["online_badcase"]
+    if (
+        not supports_online_badcase(tool, config)
+        or not isinstance(tag, dict)
+        or tag.get("abort") is not False
+    ):
+        raise ValueError("Online badcase requires a supported tag-only accuracy configuration")
+    return True
+
+
 def records(content):
     decoder = json.JSONDecoder(strict=False)
     offset = 0
@@ -33,15 +66,15 @@ def collect(output, contract):
         relative = path.relative_to(root)
         if (
             path.suffix not in {".jsonl", ".json"}
-            or "predictions" not in relative.parts
-            or contract["model_abbr"] not in relative.parts
+            or ("predictions", contract["model_abbr"]) not in zip(relative.parts, relative.parts[1:])
         ):
             continue
         if path.is_symlink() or not path.resolve().is_relative_to(root):
             raise ValueError("Unsafe native prediction path")
         if not path.is_file():
             continue
-        raw = path.read_bytes()
+        with path.open("rb") as stream:
+            raw = stream.read(budget + 1)
         budget -= len(raw)
         if budget < 0:
             raise ValueError("Native prediction evidence exceeds budget")

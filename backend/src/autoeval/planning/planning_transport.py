@@ -119,6 +119,7 @@ for path in output.rglob('result.json'):
 print(json.dumps({
     'job_id': root.name, 'source': 'harbor_result_files',
     'finish_count': len(done), 'total_count': len(expected) or None,
+    'finished_case_ids': sorted(done),
     'observed_at': datetime.now(timezone.utc).isoformat(), 'snapshot_kind': 'live',
 }))
 """

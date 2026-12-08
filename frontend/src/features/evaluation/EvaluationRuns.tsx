@@ -384,6 +384,16 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
             </section>}
             {detail.datasets?.some(d => d.summary?.recovery_report_id) && <p className="notice">本任务已从同次执行的原始产物恢复评分与归档；原失败历史保留，未重新调用模型。正式成绩见关联报告。</p>}
             <section id="case-detail" ref={caseSection} tabIndex={-1} className="run-section" data-testid="case-detail" aria-label="样本执行记录">
+              {!terminal(detail.state) && detail.datasets?.map(dataset => {
+                const progress = dataset.summary?.progress as { finished_sample_ids?: string[] } | undefined;
+                const ids = progress?.finished_sample_ids;
+                if (!Array.isArray(ids) || !ids.length) return null;
+                return <section key={dataset.id}>
+                  <h3>{dataset.dataset} 已结束的样本（{ids.length}）</h3>
+                  <p className="muted">执行器已写出这些样本的结果。归档后可在下方查看每次尝试和评分。</p>
+                  <ul>{ids.map(id => <li key={id}>{id}</li>)}</ul>
+                </section>;
+              })}
               <CaseHistory key={`${detail.id}:${terminal(detail.state)}`} initialRun={detail.id} taskView hasOutcome={Boolean(detail.outcome)} filterRequest={caseFilter} showPending={detail.follow_up_enabled && (detail.state === "failed" || detail.state === "cancelled")} datasets={detail.datasets?.map(d => d.dataset) ?? []}
                 onBatchRetry={detail.follow_up_enabled && terminal(detail.state) ? cases => setFollowUp({ runId: detail.id, cases }) : undefined}
                 onRetry={detail.follow_up_enabled && terminal(detail.state) ? (dataset_key, sample_id) => setFollowUp({
