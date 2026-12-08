@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import case, select, text
+from sqlalchemy import String, case, func, select, text
 from sqlalchemy.dialects.postgresql import insert
 
 from autoeval.catalog.adaptor_versions import LEGACY_ADAPTOR, RUNTIME_FIELDS
@@ -51,6 +51,8 @@ from autoeval.planning.schemas import (
 from autoeval.planning.schemas import ResourceRef as ResourceRef
 from autoeval.planning.schemas import TaskInput as TaskInput
 from autoeval.planning.standard_selection import router as standard_selection_router
+from autoeval.resources.models import TargetBinding
+from autoeval.resources.target_versions import snapshot_pin
 
 
 class IdOnly(BaseModel):
@@ -254,6 +256,13 @@ async def rename_compilation(compilation_id: uuid.UUID, body: CompilationName, r
     return {"data": {"id": str(compilation_id), "display_name": name}, "request_id": request.state.request_id}
 
 
+def superseded_target(identity):
+    pinned_id = func.coalesce(identity["target_version_id"].astext, identity["target_id"].astext)
+    return select(TargetBinding.id).where(
+        TargetBinding.superseded.is_(True), TargetBinding.id.cast(String) == pinned_id
+    ).exists()
+
+
 @router.get("/options", response_model=ObjectPageEnvelope[PlanningOptions])
 async def options(request: Request, offset: int = 0, limit: int = 100, include_test: bool = False):
     from autoeval.catalog.models import EvaluationProfile
@@ -262,15 +271,19 @@ async def options(request: Request, offset: int = 0, limit: int = 100, include_t
     if offset < 0 or not 1 <= limit <= 200:
         raise HTTPException(422, "Invalid pagination")
     async with request.app.state.sessions() as session:
-        compilations = list(
-            await session.scalars(
-                select(StandardInputCompilation)
+        compilation_rows = (
+            await session.execute(
+                select(StandardInputCompilation, superseded_target(
+                    StandardInputCompilation.payload["credential_binding"]
+                ))
                 .where(StandardInputCompilation.id.notin_(request.app.state.settings.archived_compilation_ids))
                 .order_by(StandardInputCompilation.created_at.desc(), StandardInputCompilation.id)
                 .offset(offset)
                 .limit(limit + 1)
             )
-        )
+        ).all()
+        compilations = [row for row, _ in compilation_rows]
+        stale_compilations = {row.id for row, stale in compilation_rows if stale}
         names = dict((await session.execute(
             select(CompilationDisplayName.compilation_id, CompilationDisplayName.name)
             .where(CompilationDisplayName.compilation_id.in_([c.id for c in compilations]))
@@ -290,7 +303,7 @@ async def options(request: Request, offset: int = 0, limit: int = 100, include_t
         curves = list(
             await session.scalars(
                 select(PlanningArtifact)
-                .where(PlanningArtifact.kind == "throughput")
+                .where(PlanningArtifact.kind == "throughput", ~superseded_target(PlanningArtifact.payload))
                 .order_by(PlanningArtifact.created_at.desc(), PlanningArtifact.id)
                 .offset(offset)
                 .limit(limit + 1)
@@ -372,7 +385,7 @@ async def options(request: Request, offset: int = 0, limit: int = 100, include_t
                                 "target_id"
                             ),
                             "config": c.payload["config"],
-                            "input_ready": c.payload.get("input_ready"),
+                            "input_ready": c.id not in stale_compilations and c.payload.get("input_ready"),
                         }
                         for c in compilations
                     ],
@@ -442,13 +455,14 @@ async def import_curve(body: CurveInput, request: Request):
     except (PlannerError, ValueError, KeyError) as exc:
         raise HTTPException(422, "Invalid throughput profile") from exc
     async with request.app.state.sessions() as session, session.begin():
-        await target_data(session, body.target_id)
+        target = await target_data(session, body.target_id)
         row = await artifact(
             session,
             request.app.state.settings,
             "throughput",
             {
                 **body.model_dump(mode="json"),
+                **snapshot_pin(target),
                 "curve": profile.to_dict(),
                 "measured_at": datetime.now(UTC).isoformat(),
                 "source": "manual",
@@ -543,12 +557,13 @@ async def probe(body: ProbeInput, request: Request):
     async with request.app.state.sessions() as session, session.begin():
         if not await consumer_ready(session):
             raise HTTPException(503, "探测执行器未启用，未创建探测任务；请启动专用探测 Worker")
-        await target_data(session, body.target_id)
+        target = await target_data(session, body.target_id)
     count = 2 * sum(max(n, body.requests_per_level) for n in body.concurrency)
     return await enqueue(
         "probe",
         {
             **body.model_dump(mode="json"),
+            **snapshot_pin(target),
             "request_budget": count,
             "max_output_token_budget": count * body.max_tokens,
         },
@@ -774,6 +789,7 @@ async def plan(body: PlanInput, request: Request):
         if (
             not curve
             or curve.kind != "throughput"
+            or curve.payload.get("target_version_id") != inputs.get("target_version_id")
             or any(
                 curve.payload.get(k) != inputs[k]
                 for k in ("target_id", "resource_id", "resource_kind")

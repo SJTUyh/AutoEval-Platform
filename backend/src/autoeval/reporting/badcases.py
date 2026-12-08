@@ -24,6 +24,7 @@ from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.reporting.models import CaseExecutionRecord
 from autoeval.reporting.report_integrity import verified_report_body
 from autoeval.reporting.unified_outputs import parse_output
+from autoeval.resources.target_versions import frozen_version_id, snapshot_pin
 
 ALPHA = 1.0
 BETA = 1.0
@@ -78,6 +79,7 @@ def config_view(context):
     return {
         "remote_model": context.get("remote_model"),
         "target_id": context.get("target_id"),
+        **snapshot_pin(context),
         "manifest_sha256": manifest_sha256,
         "tool_revision": tool_revision,
         "output": output,
@@ -110,7 +112,7 @@ def same_config(left, right):
     # endpoint is not comparable history.
     if not left.get("target_id") or not right.get("target_id"):
         return False
-    return left["target_id"] == right["target_id"]
+    return frozen_version_id(left) == frozen_version_id(right)
 
 
 def dataset_keys_for(dataset_key):
@@ -499,7 +501,7 @@ async def comparison(session, settings, run_id):
                 EvaluationReport.run_id != run_id,
                 EvaluationReport.review_status == "approved",
                 EvaluationReport.execution_origin == "real",
-                EvaluationReport.validity == "complete",
+                EvaluationReport.validity.in_(("complete", "partial")),
             )
             .order_by(EvaluationReport.created_at)
         )

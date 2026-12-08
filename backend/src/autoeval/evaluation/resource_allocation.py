@@ -36,7 +36,7 @@ def demand_for(item):
         return {
             "cpu": 0.5 + count * max(2, float(params.get("override_cpus") or 2)),
             "mem": 256 + count * max(8192, int(params.get("override_memory_mb") or 8192)),
-            "disk": count * max(20, float(params.get("override_storage_mb") or 20480) / 1024),
+            "disk": count * max(1, float(params.get("override_storage_mb") or 1024) / 1024),
             "networks": count,
         }
     return {"cpu": 1 + count * 0.02, "mem": 1024 + count * 16, "disk": 0, "networks": 0}

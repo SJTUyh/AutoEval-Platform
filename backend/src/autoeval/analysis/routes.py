@@ -17,6 +17,12 @@ from autoeval.analysis.models import ReportAnalysis
 from autoeval.catalog.datasets import canonical_manifest
 from autoeval.infrastructure.models import Outbox
 from autoeval.resources import ResourceBinding
+from autoeval.resources.target_versions import (
+    current_target,
+    frozen_version_id,
+    service_id,
+    version_pin,
+)
 from autoeval.resources.targets import TargetBinding
 
 HEX256 = re.compile(r"^[0-9a-f]{64}$")
@@ -261,16 +267,16 @@ async def enqueue_analysis(
         raise AnalysisConfigurationError("Independent analysis target and resource are required")
     if trigger not in ("report_created", "manual_start", "manual_retry"):
         raise ValueError("Invalid analysis trigger")
-    target = await session.get(TargetBinding, settings.analysis_target_id)
+    target = await current_target(session, settings.analysis_target_id)
     resource = await session.get(ResourceBinding, settings.analysis_resource_id)
     if target is None or resource is None:
         raise AnalysisConfigurationError(
             "Independent analysis target or resource is not registered"
         )
     evaluated = snapshot.canonical_body
-    evaluated_target = await session.get(TargetBinding, uuid.UUID(evaluated["target_id"]))
+    evaluated_target = await session.get(TargetBinding, uuid.UUID(frozen_version_id(evaluated)))
     if evaluated_target is None or (
-        str(target.id) == evaluated["target_id"]
+        str(service_id(target)) == evaluated["target_id"]
         or target.model_version_id == evaluated_target.model_version_id
         or target.remote_model == evaluated["remote_model"]
         or (target.credential_ref and target.credential_ref == evaluated_target.credential_ref)
@@ -299,7 +305,8 @@ async def enqueue_analysis(
         ),
         baseline_comparison=baseline_comparison,
         target_snapshot={
-            "target_id": str(target.id),
+            "target_id": str(service_id(target)),
+            **version_pin(target),
             "model_version_id": str(target.model_version_id),
             "base_url": target.base_url,
             "remote_model": target.remote_model,

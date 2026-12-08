@@ -74,6 +74,7 @@ class ReportView(BaseModel):
 
 
 class ReviewInput(BaseModel):
+    accept_partial: bool = Field(default=False, strict=True)
     decision: Literal["approve", "revoke"]
     note: str | None = Field(default=None, max_length=1000)
 
@@ -385,6 +386,7 @@ async def review(
                 raise HTTPException(409, "Report source is unavailable")
             if report_task_type(snapshot.canonical_body) == "performance":
                 raise HTTPException(409, "性能报告不参与精度历史评审")
+            accepted_partial = body.decision == "approve" and row.validity == "partial" and body.accept_partial
             previous = row.review_status
             if body.decision == "approve":
                 if previous == "approved":
@@ -394,10 +396,10 @@ async def review(
                     }
                 if (
                     row.execution_origin != "real"
-                    or row.validity != "complete"
+                    or (row.validity != "complete" and not accepted_partial)
                     or run.state != "completed"
                 ):
-                    raise HTTPException(409, "Only complete real reports can be approved")
+                    raise HTTPException(409, "仅可录入已完成的真实测评报告，部分有效报告需要显式确认")
                 status, _ = await verified_report_body(
                     request.app.state.settings, row, run, snapshot
                 )
@@ -430,7 +432,7 @@ async def review(
                 run_id=row.run_id,
                 outcome=outcome,
                 request_id=request.state.request_id,
-                details={"previous": previous, "note": body.note},
+                details={"previous": previous, "note": body.note, "accepted_partial": accepted_partial},
                 resource_type="evaluation_report",
                 actor=actor,
             )

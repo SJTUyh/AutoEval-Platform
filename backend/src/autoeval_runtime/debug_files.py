@@ -158,6 +158,8 @@ def redact_fields(content):
 def masked_slice(raw, start, end, fingerprint, *, continuation=False):
     """Mask literal credentials even across a preview boundary or after key rotation."""
     length = fingerprint["length"]
+    if length == 0:
+        return raw[start:end]
     visible = []
     cursor = start
     prefix = min(length, 32)
@@ -302,7 +304,13 @@ def browse_job(root, request):
             }
         try:
             fingerprint = json.loads(os.read(opened(".redaction.json", job), 1024))
-            if not 1 <= fingerprint["length"] <= 4 * 65536:
+            length = fingerprint["length"]
+            if type(length) is not int or not 0 <= length <= 4 * 65536:
+                return {"state": "protected"}
+            if length == 0 and (
+                fingerprint.get("prefix") != hashlib.sha256(b"").hexdigest()
+                or fingerprint.get("digest") != fingerprint["prefix"]
+            ):
                 return {"state": "protected"}
         except FileNotFoundError:
             if request.get("retained_host"):
@@ -374,7 +382,7 @@ def browse_job(root, request):
             if not 0 <= start <= info.st_size or request.get("version", identity) != identity:
                 return {"state": "changed"}
             end = min(start + 256 * 1024, info.st_size)
-            overlap = fingerprint["length"] - 1
+            overlap = max(0, length - 1)
             begin = max(0, start - overlap)
             raw = os.pread(fd, min(info.st_size, end + overlap) - begin, begin)
             if len(raw) < end - begin or version(os.fstat(fd)) != identity:
@@ -387,7 +395,7 @@ def browse_job(root, request):
         tail = parts[-1].lower().endswith(".log")
         start = max(0, info.st_size - LIMIT) if tail else 0
         end = min(start + LIMIT, info.st_size)
-        overlap = fingerprint["length"] - 1
+        overlap = max(0, length - 1)
         read_from = max(0, start - overlap)
         os.lseek(fd, read_from, os.SEEK_SET)
         raw = os.read(fd, end - read_from + overlap)

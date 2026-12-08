@@ -8,6 +8,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     UniqueConstraint,
@@ -23,12 +24,19 @@ class TargetBinding(Record, Base):
     model_version_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("asset_version.id", ondelete="RESTRICT")
     )
+    # The first binding is also the public service ID. Successors refer back to it.
+    service_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("target_binding_version.id"))
+    superseded: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     service_kind: Mapped[str | None] = mapped_column(String(16))
     service_name: Mapped[str] = mapped_column(String(128), default="", server_default="")
     archived: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     base_url: Mapped[str] = mapped_column(String(2048))
     remote_model: Mapped[str] = mapped_column(String(128))
     credential_ref: Mapped[str] = mapped_column(String(32))
+
+    __table_args__ = (
+        Index("uq_target_current_successor", service_id, unique=True, postgresql_where=~superseded),
+    )
 
 
 class ConnectionProbe(Record, Base):

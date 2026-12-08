@@ -94,7 +94,7 @@ def profile():
     )
 
 
-async def resolve_tasks(monkeypatch, tasks):
+async def resolve_tasks(monkeypatch, tasks, *, compiled_pin=None, current_pin=None):
     """Run resolve_inputs over one request; returns inputs or the HTTPException."""
     from fastapi import HTTPException
 
@@ -130,10 +130,10 @@ async def resolve_tasks(monkeypatch, tasks):
         tasks=request_tasks,
     )
     for payload in payloads.values():
-        payload["credential_binding"] = {"target_id": str(body.target_id)}
+        payload["credential_binding"] = {"target_id": str(body.target_id), **(compiled_pin or {})}
 
     async def target(*args):
-        return {"model": "FIXTURE", "base_url": "https://fixture.invalid"}
+        return {"model": "FIXTURE", "base_url": "https://fixture.invalid", **(current_pin or {})}
 
     monkeypatch.setattr("autoeval.evaluation.inputs.target_data", target)
     monkeypatch.setattr(
@@ -162,6 +162,17 @@ async def resolve(monkeypatch, payload, online_badcase, dataset="GPQA"):
 
 def generation_kwargs(inputs, index=0):
     return inputs["tasks"][index]["compilation"]["config"]["params"].get("generation_kwargs") or {}
+
+
+async def test_key_rotation_requires_current_compilation(monkeypatch):
+    current = {"target_version_id": str(uuid.uuid4())}
+    for old in ({}, {"target_version_id": str(uuid.uuid4())}):
+        error = await resolve_tasks(monkeypatch, [("GPQA", compiled(), False)],
+                                    compiled_pin=old, current_pin=current)
+        assert error.status_code == 409 and "重新编译" in error.detail
+    inputs = await resolve_tasks(monkeypatch, [("GPQA", compiled(), False)],
+                                 compiled_pin=current, current_pin=current)
+    assert inputs["target_version_id"] == current["target_version_id"]
 
 
 async def test_resolve_inputs_injects_tag_only_detector(monkeypatch):

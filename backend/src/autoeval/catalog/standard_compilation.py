@@ -6,6 +6,7 @@ import json
 from urllib.parse import urlsplit
 
 from autoeval.catalog.adaptor_versions import DEEPSWE_ADAPTOR, separate_runtime
+from autoeval.resources.target_versions import service_id, version_pin
 
 ADAPTOR_REVISION = "1fb877ace4a087cb805e9a3d5878dcce6349bc35"
 BENCHMARKS = {
@@ -569,7 +570,7 @@ def compile_config(entry, body, target=None):
         "approval_status": "not_required",
         "adaptor_revision": body.adaptor_revision,
         "cli_flags": cli_flags,
-        "credential_binding": {"target_id": str(target.id), "injection": "runtime-only"}
+        "credential_binding": {"target_id": str(service_id(target)), **version_pin(target), "injection": "runtime-only"}
         if target
         else None,
     }

@@ -73,10 +73,11 @@ from autoeval.catalog.standard_compilation import (
 from autoeval.catalog.standard_compilation import (
     validate_config as validate_config,
 )
-from autoeval.catalog.standard_environment import repository_environment
+from autoeval.catalog.standard_environment import image_adaptor, repository_environment
 from autoeval.infrastructure.models import Base, Record
 from autoeval.reporting.data_workbench import development
 from autoeval.resources.models import SSHResourceBinding, TargetBinding
+from autoeval.resources.target_versions import current_target, service_id
 
 STANDARD_REPO = "SJTUyh/AutoEval-Standard"
 
@@ -160,7 +161,7 @@ class CompileInput(Strict):
     input_policy: str = Field(default="legacy", pattern=r"^(repository|legacy)$")
     adaptor_revision: str = Field(
         default_factory=lambda: CURRENT_ADAPTOR,
-        description="省略时，DeepSWE 选用原生 Agent 镜像对应的适配器，其他基准沿用其默认适配器。",
+        description="优先使用执行镜像登记的适配器。无登记且省略时，DeepSWE 使用原生适配器，其他基准沿用默认版本。",
         pattern="^(db6bf10c61d28d37da32b1b122ba2c216bc8c3b7|955089ab32ef696c231d628f5ad0d9da28f430c4|1fb877ace4a087cb805e9a3d5878dcce6349bc35)$",
     )
     model_id: uuid.UUID | None = None
@@ -718,18 +719,17 @@ async def detail(input_id: uuid.UUID, request: Request):
         )
 
 
-def image_tool_root(body, settings):
-    if body.execution != "docker" or body.tool_root:
+def image_environment(body, settings, dataset, registered):
+    if body.execution != "docker":
         return body
     from autoeval.resources.node_inventory import SharedImage, planning_config
 
     config = planning_config(settings)
-    candidates = [config.get(str(i), {}) for i in body.resource_ids] if body.resource_ids else [
-        entry for key, entry in config.items() if key != "aisbench_runtime" and "datasets" in entry
-    ]
-    if candidates and all("datasets" in entry for entry in candidates):
+    if any(dataset in config.get(str(i), {}).get("datasets", {}) for i in registered):
         runtime = SharedImage.model_validate(config["aisbench_runtime"])
-        return body.model_copy(update={"tool_root": runtime.tool_root})
+        if body.tool_root and body.tool_root != runtime.tool_root:
+            raise ValueError("手选源码目录与已登记镜像不一致")
+        return body.model_copy(update={"tool_root": runtime.tool_root, **image_adaptor(runtime, body)})
     return body
 
 
@@ -758,7 +758,7 @@ async def autocomplete_input(input_id: uuid.UUID, body: CompileInput, request: R
             if len(candidates) == 1:
                 model = candidates[0]
         model_id = model.id if model else None
-        target = await session.get(TargetBinding, body.target_id) if body.target_id else None
+        target = await current_target(session, body.target_id) if body.target_id else None
         if target:
             version = await session.get(AssetVersion, target.model_version_id)
             if not version or version.asset_id != model_id:
@@ -768,15 +768,15 @@ async def autocomplete_input(input_id: uuid.UUID, body: CompileInput, request: R
                 await session.scalars(
                     select(TargetBinding)
                     .join(AssetVersion, TargetBinding.model_version_id == AssetVersion.id)
-                    .where(AssetVersion.asset_id == model_id)
+                    .where(AssetVersion.asset_id == model_id, TargetBinding.superseded.is_(False))
                 )
             ).all()
             if len(candidates) == 1:
                 target = candidates[0]
         try:
-            candidate = repository_body(row.payload, body.model_copy(update={
-                "model_id": model_id, "target_id": target.id if target else None,
-            }))
+            candidate = body.model_copy(update={
+                "model_id": model_id, "target_id": service_id(target) if target else None,
+            })
             candidate = await resolve_environment(session, row, candidate, request)
             preview = compile_config(row.payload, candidate, target)
             preview.update(input_readiness(row.payload, preview))
@@ -809,7 +809,7 @@ async def compile_input(input_id: uuid.UUID, body: CompileInput, request: Reques
         model = await session.get(Asset, body.model_id) if body.model_id else None
         if body.model_id and (not model or model.kind != "model"):
             raise HTTPException(422, "Select a registered model")
-        target = await session.get(TargetBinding, body.target_id) if body.target_id else None
+        target = await current_target(session, body.target_id) if body.target_id else None
         target_version = (
             await session.get(AssetVersion, target.model_version_id) if target else None
         )
@@ -817,11 +817,11 @@ async def compile_input(input_id: uuid.UUID, body: CompileInput, request: Reques
             raise HTTPException(422, "Target must belong to selected model")
         try:
             if body.input_policy == "repository":
-                body = repository_body(row.payload, body)
                 body = await resolve_environment(session, row, body, request)
             else:
-                await registered_resources(session, body.resource_ids)
-                body = image_tool_root(body, request.app.state.settings)
+                registered = await registered_resources(session, body.resource_ids)
+                dataset = BENCHMARKS[row.benchmark][0]
+                body = image_environment(body, request.app.state.settings, dataset, registered)
             result = compile_config(row.payload, body, target)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
@@ -853,9 +853,10 @@ async def resolve_environment(session, row, body, request, registered=None, *, a
             StandardInputCompilation.id.notin_(request.app.state.settings.archived_compilation_ids),
         )
     )
-    return repository_environment(
+    resolved = repository_environment(
         row.payload, body, request.app.state.settings, registered, history, automatic=automatic
     )
+    return repository_body(row.payload, resolved)
 
 
 async def save_compilation(session, row, body, result, tags):

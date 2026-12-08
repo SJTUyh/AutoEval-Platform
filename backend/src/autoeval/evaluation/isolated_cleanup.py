@@ -21,6 +21,7 @@ from autoeval.infrastructure.models import RunSnapshot
 from autoeval.infrastructure.secrets import FileSecretStore
 from autoeval.planning.planning_transport import IsolatedPlanningContainer, isolated_transport
 from autoeval.resources.models import TargetBinding
+from autoeval.resources.target_versions import frozen_version_id
 
 log = logging.getLogger(__name__)
 
@@ -85,8 +86,9 @@ async def preserve_before_removal(sessions, session, settings, adapter, owner, m
         else (await session.get_one(ExecutionRound, child.round_id)).run_id
     )
     snapshot = await session.scalar(select(RunSnapshot).where(RunSnapshot.run_id == run_id))
-    target_id = snapshot.canonical_body["inputs"]["target_id"]
-    target = await session.get_one(TargetBinding, target_id)
+    inputs = snapshot.canonical_body["inputs"]
+    target_id = inputs["target_id"]
+    target = await session.get_one(TargetBinding, frozen_version_id(inputs))
     key = FileSecretStore(settings.secret_store_path).model_key(target.credential_ref)
     route = execution_route(
         settings,
