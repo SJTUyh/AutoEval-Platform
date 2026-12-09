@@ -59,6 +59,8 @@ def test_harbor_adaptor_receives_model_and_offline_env(
     monkeypatch.setitem(sys.modules, "native_predictions", native_predictions)
     monkeypatch.delenv("LITELLM_LOCAL_MODEL_COST_MAP", raising=False)
     monkeypatch.setattr(planning_runtime, "verify_tool", lambda _: None)
+    monkeypatch.setattr(planning_runtime, "package_available", lambda _: True)
+    monkeypatch.setattr(planning_runtime, "tool_available", lambda _: (None, [], []))
     monkeypatch.setattr(
         planning_runtime, "installed_revision", lambda _: revision
     )
@@ -122,6 +124,8 @@ def test_terminal_collection_preserves_valid_scores_only(tmp_path, monkeypatch, 
     (tmp_path / "credential.json").write_text('{"value":"fixture-only"}')
     monkeypatch.setitem(sys.modules, "native_predictions", native_predictions)
     monkeypatch.setattr(rt, "verify_tool", lambda _: None)
+    monkeypatch.setattr(rt, "package_available", lambda _: True)
+    monkeypatch.setattr(rt, "tool_available", lambda _: (None, [], []))
     monkeypatch.setattr(rt, "installed_revision", lambda _: rt.ADAPTOR_REVISION)
     monkeypatch.setattr(rt, "scope_harbor_compose", lambda *_: None)
     params = {"ais_bench_root": str(tmp_path), "api_base": "http://model.invalid:8000/v1",
