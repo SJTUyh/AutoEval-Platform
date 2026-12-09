@@ -90,7 +90,7 @@ def test_one_list_global_statistics_and_legacy_detail_links():
         page.goto(base + "/#planned-run/task")
         page.wait_for_url("**/#run/task")
         results = page.get_by_label("数据集执行结果")
-        results.get_by_role("cell", name="MMMU-Pro", exact=True).wait_for()
+        results.get_by_role("row").filter(has_text="MMMU-Pro").get_by_role("button", name="查看样本", exact=True).wait_for()
         assert "TEST-failure" in results.inner_text()
         page.get_by_role("button", name="取消测评", exact=True).click()
         page.wait_for_timeout(200)
@@ -120,7 +120,10 @@ def test_unresolved_probe_is_restored_and_blocks_duplicate_start(probe_state):
         if route.request.method == "POST":
             writes.append(path)
         data = []
-        if path == "/system/capabilities":
+        if path == "/auth/me":
+            data = {"id": "fixture-user", "login": "fixture", "display_name": "Fixture",
+                    "provider": "local", "role": "regular"}
+        elif path == "/system/capabilities":
             data = {}
         elif path == "/target-bindings":
             data = [{"id": "target", "remote_model": "TEST", "base_url": "https://fixture.invalid"}]

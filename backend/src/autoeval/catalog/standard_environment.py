@@ -6,6 +6,13 @@ from autoeval.catalog.standard_compilation import BENCHMARKS, leaves, read_repos
 from autoeval.resources.node_inventory import SharedImage, planning_config
 
 
+def image_adaptor(image, body):
+    revision = image.adaptor_revision
+    if revision and "adaptor_revision" in body.model_fields_set and body.adaptor_revision != revision:
+        raise ValueError("所选适配器版本与镜像登记不一致，请核对执行镜像")
+    return {"adaptor_revision": revision} if revision else {}
+
+
 def repository_environment(entry, body, settings, registered, history=(), *, automatic=False):
     from autoeval.planning.planning_transport import readonly_mount_paths
 
@@ -18,7 +25,9 @@ def repository_environment(entry, body, settings, registered, history=(), *, aut
     source = entry["files"].get("benchmark_config.json")
     params = read_repository_config(source)["params"] if source else {}
     locked = entry.get("locked_fields") or leaves(read_repository_config(entry["files"]["standard_config.json"]))
-    root = body.tool_root or locked.get("params.ais_bench_root") or params.get("ais_bench_root")
+    locked_root = locked.get("params.ais_bench_root")
+    root = body.tool_root or locked_root
+    image = None
     directory = getattr(body, field) or locked.get("params." + path_key) or params.get(path_key)
     roots = set()
     mounts = set()
@@ -34,6 +43,8 @@ def repository_environment(entry, body, settings, registered, history=(), *, aut
             targets = [readonly_mount_paths(m)[1] for m in node["datasets"][dataset]]
             mounts.update(targets)
             selected_nodes.append((image.tool_root, targets))
+            if any(path and path != image.tool_root for path in (body.tool_root, locked_root)):
+                raise ValueError("标准或手选源码目录与已登记镜像不一致")
         else:
             executors = node.get("executors", {})
             if any(
@@ -41,6 +52,8 @@ def repository_environment(entry, body, settings, registered, history=(), *, aut
                 for key, value in executors.items()
             ):
                 legacy.add(str(resource_id))
+    if not image and not root:
+        root = params.get("ais_bench_root")
     execution = body.execution
     bindings = []
     matched_ids = set()
@@ -106,10 +119,11 @@ def repository_environment(entry, body, settings, registered, history=(), *, aut
             "请在 SSH 资源池补充对应工具模板后重试。"
         )
     updates = {
+        **(image_adaptor(image, body) if image else {}),
         "execution": execution,
         "tool_root": root or next(iter(roots), None),
         field: directory or next(iter(mounts), None),
     }
     if using_legacy and not body.resource_ids:
         updates["resource_ids"] = sorted(matched_ids)
-    return type(body).model_validate({**body.model_dump(), **updates})
+    return type(body).model_validate({**body.model_dump(exclude_unset=True), **updates})

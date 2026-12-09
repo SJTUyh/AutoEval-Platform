@@ -17,6 +17,7 @@ type OnlineBadcase = {
   wasted_ms_samples?: number | null;
   details?: Record<string, unknown>[] | null;
   collection_error?: string;
+  last_observed_at?: string;
 };
 
 type Monitor = {
@@ -45,7 +46,7 @@ type Monitor = {
   log?: { endpoint: string; sha256: string } | null;
 };
 type Snapshot = { id: string; kind: string; sha256: string; created_at: string; dataset?: string | null; summary?: string; summary_status?: string };
-type ArchivedLog = { content: string; sha256: string; source: string };
+type ArchivedLog = { archived_at?: string; content: string; sha256: string; source: string };
 
 const KIND_LABEL: Record<string, string> = {
   final: "终态已归档",
@@ -96,7 +97,7 @@ function OnlineBadcaseLine({ value }: { value?: OnlineBadcase | null }) {
     <small className="muted" data-testid="online-badcase-line">
       在线 badcase：命中 {count(value.hits)} · 已中止 {count(value.aborted)} · 触顶{" "}
       {count(value.max_out_len_hits)} · 浪费 {count(value.wasted_chars)} 字 /{" "}
-      {durationText(value.wasted_ms, value.wasted_ms_samples, value.hits)}（来自原生预测记录）
+      {durationText(value.wasted_ms, value.wasted_ms_samples, value.hits)}（{value.last_observed_at ? `最后一次原生观测 ${stamp(value.last_observed_at)}` : "来自原生预测记录"}）
     </small>
   );
 }
@@ -107,6 +108,7 @@ function OnlineBadcasePanel({ value }: { value?: OnlineBadcase | null }) {
   return (
     <section className="card stack" aria-label="在线 badcase 检测" data-testid="online-badcase-panel">
       <h4>在线 badcase 检测</h4>
+      {value.last_observed_at && <p className="muted">最后一次原生观测 {stamp(value.last_observed_at)}</p>}
       <dl className="detail-properties">
         <div><dt>命中样本</dt><dd>{count(value.hits)}</dd></div>
         <div><dt>流式中止</dt><dd>{count(value.aborted)}</dd></div>
@@ -239,7 +241,8 @@ function groupAttempts(items: NonNullable<Monitor["datasets"]>) {
   });
 }
 
-export function RunProgress({ runId, terminal, stage, state, createdAt, events = [], performanceTask = false, results = [], action }: {
+export function RunProgress({ runId, terminal, stage, state, createdAt, events = [], performanceTask = false, results = [], action, caseErrors = 0 }: {
+  caseErrors?: number;
   runId: string; terminal: boolean; stage: string; state: string; createdAt?: string; events?: ProgressEvent[]; results?: DatasetResult[]; performanceTask?: boolean; action?: ReactNode;
 }) {
   const { value, error } = useRunMonitor(runId, terminal);
@@ -259,11 +262,11 @@ export function RunProgress({ runId, terminal, stage, state, createdAt, events =
     return () => { clearInterval(timer); document.removeEventListener("visibilitychange", tick); };
   }, [runId, terminal]);
   const start = createdAt ? Date.parse(createdAt) : NaN;
-  const recoveryIndex = events.map(event => event.type).lastIndexOf("results_recovered");
-  const originalEnd = state === "completed" && recoveryIndex >= 0
-    ? events.slice(0, recoveryIndex).filter(event => ["completed", "failed", "cancelled"].includes(event.type)).at(-1)
+  const endEvent = terminal
+    ? events.filter(event => ["completed", "failed", "cancelled"].includes(event.type)).at(-1)
     : undefined;
-  const endEvent = events.filter(event => event.type === state).at(-1) ?? originalEnd;
+  const recoveredAfterEnd = state === "completed" && endEvent &&
+    events.slice(events.lastIndexOf(endEvent) + 1).some(event => event.type === "results_recovered");
   const end = terminal ? endEvent ? Date.parse(endEvent.created_at) : NaN : now;
   const elapsed = Number.isFinite(start) && Number.isFinite(end) && end >= start ? formatDuration(Math.floor((end - start) / 1000)) : "暂无时间记录";
   const stopped = state === "failed" || state === "cancelled" || state === "cancelling";
@@ -285,7 +288,7 @@ export function RunProgress({ runId, terminal, stage, state, createdAt, events =
           aria-label={`${label}，${status}`} title={status}>
           <span className="task-phase-dot" aria-hidden="true">
             {phase === "done" ? "✓" : phase === "current" ? <span className="phase-spinner" /> : phase === "interrupted" ? "!" : index + 1}
-          </span>{label}
+          </span>{label}{index === 2 && caseErrors > 0 && <small className="run-status warning">{caseErrors} 个 Case 异常</small>}
         </li>;
       })}
     </ol>
@@ -301,7 +304,7 @@ export function RunProgress({ runId, terminal, stage, state, createdAt, events =
       })}
     </div> : <MonitorProgress value={datasets[0]?.latest ?? value} saved={datasetSampleProgress(results[0])}
       error={Boolean(error)} terminal={terminal} />)}
-    {originalEnd && endEvent === originalEnd && <p>总耗时截至原始运行结束。</p>}
+    {recoveredAfterEnd && <p>总耗时截至原始运行结束。</p>}
     {(value?.stale || error) && <p className="notice" role="status">{error ? "读取监控接口失败，保留上次观测。" : "监控数据更新延迟，保留上次观测。"}</p>}
   </section>;
 }
@@ -502,7 +505,7 @@ export function RunLog({ runId, datasets }: { runId: string; datasets: string[] 
     {logMessage && <p role="status" className="muted">{logMessage}</p>}
     {log && (
       <>
-        <p className="muted">来源：归档作业日志 · SHA-256 {log.sha256.slice(0, 12)} · 读取时已核验完整性。</p>
+        <p className="muted">来源：归档作业日志{log.archived_at && ` · 归档于 ${new Date(log.archived_at).toLocaleString()}`} · SHA-256 {log.sha256.slice(0, 12)} · 读取时已核验完整性。</p>
         <pre className="snapshot monitor-log" data-testid="monitor-log" tabIndex={0} aria-label="归档日志正文">{log.content}</pre>
       </>
     )}

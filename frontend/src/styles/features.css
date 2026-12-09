@@ -1666,6 +1666,7 @@
 .run-status.warning { color: #894e09; background: #fff4dc; }
 .run-status.success { color: #147145; background: #eaf8f0; }
 .run-status.error { color: #ad3027; background: #fff0ed; }
+.run-status.neutral { color: #555e72; background: #f0f1f6; }
 .run-metric-cards { margin: 16px 0 0; }
 .run-metric-cards .case-stat { display: grid; align-content: space-between; gap: 12px; padding: 16px; }
 .run-metric-cards dt, .run-timing > span, .run-current-stage > span { color: #50576a; }
@@ -2065,14 +2066,13 @@ textarea { font: inherit; }
 .preflight-status.idle { color: #606982; background: #f0f1f6; }
 
 /* Separate task execution state from report navigation. */
-.evaluation-run-table :is(.run-sample-count, .run-state-column, .run-report-column) { text-align: center; white-space: nowrap; vertical-align: middle; }
+.evaluation-run-table :is(.run-sample-count, .run-report-column) { text-align: center; white-space: nowrap; vertical-align: middle; }
 .evaluation-run-table .run-sample-count { font-variant-numeric: tabular-nums; }
-.evaluation-run-table .run-state-column { min-width: 96px; }
+.evaluation-run-table .run-state-column { text-align: left; vertical-align: middle; }
 .evaluation-run-table .run-report-column { min-width: 112px; }
-.run-state-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 64px; padding: 4px 9px; border-radius: 5px; font-size: 12px; line-height: 20px; }
-.run-state-badge.passed { color: #13854d; background: #eaf8f0; }
-.run-state-badge.error { color: #b45309; background: #fff3e6; }
-.run-state-badge.running { color: var(--data-purple); background: #efebff; }
+.run-state-stack { display: grid; justify-items: start; gap: 3px; }
+.run-state-stack .run-status { gap: 5px; padding: 2px 7px; font-size: 12px; line-height: 20px; }
+.run-case-note { color: #894e09; font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .run-report-action { display: inline-flex; align-items: center; justify-content: center; padding: 5px 11px; border: 1px solid var(--accent-border); border-radius: 6px; color: var(--primary); background: white; font-size: 12px; line-height: 20px; text-decoration: none; }
 .run-report-action:hover { background: var(--accent-hover); border-color: var(--primary); }
 .run-report-action:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }

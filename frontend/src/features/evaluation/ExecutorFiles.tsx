@@ -208,7 +208,7 @@ function LiveLog({ base, active }: { base: string; active: boolean }) {
   return <div className="stack run-archive-log">
     <ReadStatus read={read} />
     {log && <p className="muted">{log.source === "archive" ? "归档日志 · 已核验 SHA-256 " + log.sha256?.slice(0, 12)
-      : "执行器现场日志 · " + log.source} · 字节范围 [{log.start}, {log.end}) / {log.size}
+      : "执行器现场日志 · " + log.source}{log.archived_at && ` · 归档于 ${new Date(log.archived_at).toLocaleString()}`} · 字节范围 [{log.start}, {log.end}) / {log.size}
       {(log.start > 0 || log.truncated) && " · 已截断"}</p>}
     {log?.content ? <pre className="snapshot monitor-log" data-testid="monitor-log" tabIndex={0} ref={pane}
       onScroll={e => { const el = e.currentTarget; following.current = el.scrollHeight - el.clientHeight - el.scrollTop < 8; }}>{log.content}</pre>
@@ -234,7 +234,7 @@ export function ExecutorFiles({ runId, currentRound, active, logs, debug, onRetr
   const title = logs ? "执行日志" : "测评产物";
   return <section className="stack executor-files" aria-label={title}>
     <div className="executor-files-toolbar">
-      {!!attempts?.length && <label>执行作业 <select value={selected?.id || ""} onChange={e => select(e.target.value)}>
+      {!!attempts?.length && <label>执行作业 <select aria-label="执行作业" value={selected?.id || ""} onChange={e => select(e.target.value)}>
         {!selected && <option value="">第 {latest} 轮 · 暂无执行作业</option>}
         {attempts.map(row => <option key={row.id} value={row.id}>第 {row.round} 轮 · {row.dataset} · {row.id.slice(0, 8)}</option>)}
       </select></label>}
@@ -244,7 +244,7 @@ export function ExecutorFiles({ runId, currentRound, active, logs, debug, onRetr
     <ReadStatus read={read} />
     {selected ? logs ? <LiveLog key={selected.id} base={base + "/jobs/" + selected.id} active={active} />
       : <Browser key={selected.id} base={base + "/jobs/" + selected.id} debugBase={debug ? base + "/executor-files/" + selected.id : undefined} interval={active ? 5000 : 0} />
-      : attempts && logs && legacy ? <RunLog runId={runId} datasets={datasets} />
+      : attempts && !attempts.length && logs && legacy && (currentRound ?? 1) === 1 ? <RunLog runId={runId} datasets={datasets} />
       : !read?.error && <p role="status">{!attempts ? "正在读取执行作业…" : active ? "等待执行作业…" : "暂无可查看的执行作业"}</p>}
   </section>;
 }

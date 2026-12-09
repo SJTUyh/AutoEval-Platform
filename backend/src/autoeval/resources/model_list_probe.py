@@ -8,7 +8,8 @@ from urllib.parse import urlsplit
 
 def check(base_url, model, key):
     url = urlsplit(base_url)
-    conn = http.client.HTTPSConnection(url.hostname, url.port, timeout=8)
+    connection = {"http": http.client.HTTPConnection, "https": http.client.HTTPSConnection}[url.scheme]
+    conn = connection(url.hostname, url.port, timeout=8)
     try:
         conn.request(
             "GET", url.path.rstrip("/") + "/models", headers={"Authorization": "Bearer " + key} if key else {}

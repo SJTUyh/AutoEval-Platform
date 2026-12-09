@@ -145,3 +145,14 @@ async def test_other_benchmark_never_relabels_gpqa_scores(dataset, monkeypatch):
     )
     result = await leaderboards.leaderboard(request, dataset_key=dataset, metric_name="accuracy")
     assert result["data"] == []
+
+
+def test_archived_dataset_labels_prefer_summary_and_support_old_snapshots():
+    frozen = {"inputs": {"tasks": [{"dataset": "A"}, {"dataset": "B"}]}}
+    summary = {"dataset_results": [{"dataset_key": "C"}, {"dataset_key": "D"}]}
+    assert reports.archived_dataset_label(summary, frozen, "") == "C, D"
+    assert reports.archived_dataset_label({}, frozen, "") == "A, B"
+    assert reports.archived_dataset_label({}, {"dataset_key": "old"}, "") == "old"
+    assert reports.archived_dataset_label({}, {}, "GPQA") == "GPQA"
+    legacy = {"parameters": {}, "dataset_key": "GPQA", "inputs": {"tasks": [{"dataset": "GPQA"}]}}
+    assert reports.archived_dataset_label({}, legacy, "GPQA-Diamond") == "GPQA-Diamond"

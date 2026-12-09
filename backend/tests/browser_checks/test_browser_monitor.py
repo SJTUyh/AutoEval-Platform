@@ -334,7 +334,7 @@ def test_summary_cards_show_chinese_validity_and_preserve_zero(browser_page, val
     page.add_init_script(FIXTURE.read_text(encoding="utf-8") + "\nwindow.detail.report.summary.accuracy = 0;\n" + setup)
     page.goto(url + "/#run/fixture-run")
     cards = page.get_by_label("样本与报告指标")
-    expect(cards.locator("dt")).to_have_text(["计划样本", "执行成功", "执行失败", "缺测样本", "判分准确率", "报告有效性"])
+    expect(cards.locator("dt")).to_have_text(["计划样本", "执行成功", "执行异常", "缺测样本", "判分准确率", "报告有效性"])
     expected = ["5", "5", "0", "0", "0.00%", label] if validity else ["5", "—", "—", "—", "—", label]
     expect(cards.locator("dd")).to_have_text(expected)
 
@@ -377,6 +377,84 @@ def test_summary_uses_single_native_dataset_score_without_aggregating(
     for index, score in enumerate(scores):
         value = f"{score:.2f}%" if report_status == dataset_status == "verified" else "—"
         expect(rows.nth(index).locator("td").nth(3)).to_have_text(value)
+
+
+@pytest.mark.parametrize("count", [1, 3, 113])
+def test_completed_task_shows_current_case_errors(browser_page, count):
+    page, url, _ = browser_page
+    page.add_init_script(FIXTURE.read_text(encoding="utf-8") + f"""
+        const outcome = {{state:'completed', expected_cases:113, case_error_count:{count}}};
+        const target = {{dataset_key:'DeepSWE', sample_id:'koota-composite-trait-aspects'}};
+        Object.assign(window.detail, {{state:'completed', outcome, follow_up_enabled:true,
+          single_error_case:{'target' if count == 1 else 'null'}, datasets:[
+            {{id:'child',dataset:'DeepSWE',state:'succeeded',outcome:{{...outcome,state:'succeeded'}},
+             summary:{{observed_cases:113,expected_cases:113}}}}
+          ]}});
+        window.detail.snapshot.sample_count = 113;
+        window.detail.report.validity = 'partial';
+        window.detail.report.summary = {{successful_samples:113-{count}, failed_samples:{count},
+          missing_samples:0, accuracy:null, dataset_results:[{{dataset_key:'DeepSWE',
+          summary:{{accuracy:{'67.26' if count == 1 else 'null'}}}}}]}};
+    """)
+    page.goto(url + "/#tasks")
+    label = "已完成（全部 Case 异常）" if count == 113 else f"已完成（{count} 个 Case 异常）"
+    cell = page.get_by_role("cell").filter(has=page.locator(".run-case-note"))
+    expect(cell.locator(".run-status.success")).to_have_text("已完成")
+    prefix = "全部 " if count == 113 else ""
+    expect(cell.locator(".run-case-note")).to_have_text(f"{prefix}{count} 个 Case 异常")
+    page.get_by_label("任务状态筛选").select_option("completed_with_errors")
+    page.goto(url + "/#run/fixture-run")
+    expect(page.get_by_test_id("evaluation-state")).to_have_text(label)
+    expect(page.get_by_role("region", name="数据集执行结果")).to_contain_text(label)
+    expect(page.get_by_label("任务阶段").locator("li.done")).to_have_count(5)
+    expect(page.get_by_label("任务阶段")).to_contain_text(f"{count} 个 Case 异常")
+    if count == 1:
+        expect(page.get_by_label("样本与报告指标").locator("dd")).to_have_text(
+            ["113", "112", "1", "0", "67.26%", "部分有效"]
+        )
+        retry = page.get_by_role("button", name="重试 1 个异常 Case")
+        for theme in ("紫色", "金黄色"):
+            page.get_by_role("button", name="外观设置", exact=True).click()
+            page.get_by_role("button", name=theme, exact=True).click()
+            page.get_by_role("button", name="关闭外观设置").click()
+            retry.hover()
+            retry.focus()
+            expect(retry).to_be_focused()
+            expect(page.get_by_test_id("evaluation-state")).to_have_text(label)
+        retry.click()
+        expect(page.get_by_role("dialog")).to_contain_text("DeepSWE · koota-composite-trait-aspects")
+    else:
+        page.get_by_role("button", name=f"查看 {count} 个异常 Case").click()
+        expect(page.get_by_label("Case执行状态筛选")).to_have_value("current_errors")
+
+
+def test_task_list_lifecycle_status_layout(browser_page):
+    page, url, _ = browser_page
+    page.add_init_script(FIXTURE.read_text(encoding="utf-8") + """
+        const states = ['completed', 'completed', 'cancelling', 'cancelled', 'failed', 'running'];
+        window.taskList = states.map((state, i) => ({
+          ...window.detail, id:'task-' + i, state, datasets:['DeepSWE'],
+          remote_model:'deepseek-flash', sample_count:113, resource_kind:'customer_ssh',
+          outcome:i === 1 ? {state, expected_cases:113, case_error_count:1} : null,
+        }));
+    """)
+    page.goto(url + "/#tasks")
+    cells = page.locator("td.run-state-column")
+    expect(cells.locator(".run-status")).to_have_text(
+        ["已完成", "已完成", "取消确认中", "已取消", "执行失败", "执行中"]
+    )
+    expect(cells.locator(".run-case-note")).to_have_count(1)
+    for i, tone in enumerate(["success", "success", "warning", "neutral", "error", "info"]):
+        expect(cells.nth(i).locator(f".run-status.{tone}")).to_be_visible()
+    for width in [1440, 390]:
+        page.set_viewport_size({"width": width, "height": 900})
+        cell = cells.nth(1)
+        cell.scroll_into_view_if_needed()
+        badge = cell.locator(".run-status").bounding_box()
+        note = cell.locator(".run-case-note").bounding_box()
+        assert badge["x"] == pytest.approx(note["x"], abs=1)
+        assert note["y"] >= badge["y"] + badge["height"]
+        assert note["x"] + note["width"] <= cell.bounding_box()["x"] + cell.bounding_box()["width"]
 
 
 def test_summary_shortcuts_reset_filters_and_preserve_attempt_metadata(browser_page):
@@ -518,3 +596,38 @@ def test_live_log_and_outputs_in_production(browser_page):
     reads = page.evaluate("window.logReads")
     page.wait_for_timeout(2400)
     assert page.evaluate("window.logReads") == reads
+
+
+def test_running_harbor_lists_finished_samples_before_archive(browser_page):
+    page, url, _ = browser_page
+    page.add_init_script(FIXTURE.read_text(encoding="utf-8") + """
+        window.detail.state = 'running';
+        window.detail.datasets = [{id:'child',dataset:'DeepSWE',state:'running',
+          selected_cases:5,summary:{progress:{finish_count:2,total_count:5,
+          finished_sample_ids:['observed-one','observed-two']}}}];
+    """)
+    page.goto(url + "/#run/fixture-run")
+    expect(page.get_by_text("DeepSWE 已结束的样本（2）", exact=True)).to_be_visible()
+    expect(page.get_by_text("observed-one", exact=True)).to_be_visible()
+    expect(page.get_by_text("observed-two", exact=True)).to_be_visible()
+
+def test_execution_log_selects_a_single_round(browser_page):
+    page, url, _ = browser_page
+    page.add_init_script(FIXTURE.read_text(encoding="utf-8") + """
+        window.detail.current_round = 2;
+        window.detail.state = 'completed';
+        window.liveJobs = [{id:'first', dataset:'DeepSWE', round:1}, {id:'second', dataset:'DeepSWE', round:2}];
+        window.roundLogs = {first:'first job log', second:'second job log'};
+    """)
+    page.goto(url + "/#run/fixture-run")
+    page.get_by_role("button", name="执行日志", exact=True).click()
+    log = page.get_by_test_id("monitor-log")
+    expect(log).to_have_text("second job log")
+    expect(page.get_by_text("归档于", exact=False)).to_be_visible()
+    picker = page.get_by_label("执行作业", exact=True)
+    picker.select_option("first")
+    expect(log).to_have_text("first job log")
+    page.evaluate("delete window.roundLogs.second")
+    picker.select_option("second")
+    expect(page.get_by_text("本次作业暂无可读日志。")).to_be_visible()
+    expect(log).to_have_count(0)

@@ -63,11 +63,13 @@
     } else if (url.pathname === '/api/autoeval/v1/runs/fixture-run' || url.pathname === '/api/autoeval/v1/evaluation-tasks/fixture-run') {
       data = window.detail;
     } else if (url.pathname === '/api/autoeval/v1/runs' || url.pathname === '/api/autoeval/v1/evaluation-tasks') {
-      data = [window.detail];
+      data = window.taskList || [window.detail];
     } else if (url.pathname === '/api/autoeval/v1/reports/report-1') {
       const report = window.detail.report;
       data = { ...report, run_id: window.detail.id, evidence_status: window.reportEvidenceStatus || 'verified',
         dataset_results: report.summary.dataset_results?.map(row => ({ ...row, evidence_status: window.datasetEvidenceStatus || 'verified' })) };
+    } else if (url.pathname.endsWith('/fixture-run/case-retry-preview')) {
+      data = {source_round: 1, scope_sha256: 'a'.repeat(64), blockers: [], samples: [], sample_count: 1};
     } else if (url.pathname.endsWith('/fixture-run/jobs')) {
       data = window.liveJobs || (window.executorFilesEnabled ? [{ id: 'job-1', dataset: 'GPQA', round: 1 }] : []);
     } else if (url.pathname.endsWith('/jobs/job-1/outputs') || url.pathname.endsWith('/jobs/job-1/preview')) {
@@ -79,6 +81,11 @@
           { name: 'output/trace.json', directory: false, size: 1500000, mtime: 0, metadata_only: false },
           { name: 'output/model.bin', directory: false, size: 2000000000, mtime: 0, metadata_only: true },
         ] };
+    } else if (window.roundLogs && /\/jobs\/[^/]+\/log$/.test(url.pathname)) {
+      const content = window.roundLogs[url.pathname.split('/').at(-2)];
+      data = content ? {state:'text', source:'archive', archived:true, content, start:0,
+        end:content.length, size:content.length, sha256:'fixture-digest', archived_at:'2026-11-26T12:00:00Z'}
+        : {state:'missing_file'};
     } else if (url.pathname.endsWith('/jobs/job-1/log')) {
       window.logReads = (window.logReads || 0) + 1;
       if (window.logFailure) status = 503;

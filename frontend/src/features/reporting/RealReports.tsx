@@ -1,3 +1,4 @@
+import { reviewDecision } from "./reportReview";
 import { UpdatedTime } from "../../shared/ui/UpdatedTime";
 import { formatAccuracy } from "../../shared/format";
 import { validityLabels } from "../../shared/status";
@@ -23,8 +24,10 @@ function analysisLabel(value: string) {
 
 function reviewUnavailable(row: Report) {
   if (row.task_type === "performance") return "性能报告不参与有效历史评审。";
-  if (row.evidence_status !== "verified") return "原始证据不可用。";
-  if (row.validity !== "complete") return "仅完整报告可参与有效历史评审。";
+  if (row.review_status === "approved") return "";
+  if (row.execution_origin === "simulation") return "模拟报告不参与有效历史评审。";
+  if (!["verified", "not_checked"].includes(row.evidence_status)) return "原始证据不可用。";
+  if (!["complete", "partial"].includes(row.validity)) return "报告缺少可审核的有效结果。";
   return "";
 }
 
@@ -38,7 +41,8 @@ function CatalogRow({ row, busy, open, review }: {
   const performance = row.task_type === "performance";
   const singleDataset = summary.dataset_results?.length === 1 ? summary.dataset_results[0] : undefined;
   const metricSummary = summary.accuracy == null && singleDataset ? singleDataset.summary : summary;
-  const accuracy = row.evidence_status === "verified" && typeof metricSummary.accuracy === "number"
+  const deferred = row.evidence_status === "not_checked";
+  const accuracy = (deferred || row.evidence_status === "verified") && typeof metricSummary.accuracy === "number"
     ? metricSummary.accuracy
     : null;
   const nativeSummary = metricSummary.metric_conversion === "verified_native_summary";
@@ -70,7 +74,7 @@ function CatalogRow({ row, busy, open, review }: {
       <td>
         <span className={`report-validity-badge ${row.validity === "complete" ? "complete" : row.validity === "partial" ? "partial" : "error"}`}>{validity}</span>
         <small className="report-analysis-status">分析 · {analysisLabel(row.analysis_status)}</small>
-        {row.evidence_status !== "verified" && <small>原始证据暂不可用，成绩不参与比较。</small>}
+        {deferred ? <small>证据待校验</small> : row.evidence_status !== "verified" && <small>原始证据暂不可用，成绩不参与比较。</small>}
       </td>
       <td>
         <span className={`badge ${row.review_status === "approved" ? "green" : row.review_status === "revoked" ? "orange" : "neutral"}`}>
@@ -132,7 +136,7 @@ export function RealReports({ reportId, open }: { reportId?: string; open: (id: 
     const controller = new AbortController();
     setMessage("");
     setLoading(true);
-    const params = new URLSearchParams({summary_only: "true", limit: String(pageSize), offset: String(offset)});
+    const params = new URLSearchParams({summary_only: "true", evidence_check: "deferred", limit: String(pageSize), offset: String(offset)});
     if (taskType) params.set("task_type", taskType);
     if (model) params.set("model", model);
     if (analysis) params.set("analysis_status", analysis);
@@ -183,11 +187,12 @@ export function RealReports({ reportId, open }: { reportId?: string; open: (id: 
   }
 
   const review = async (row: Report) => {
-    const decision = row.review_status === "approved" ? "revoke" : "approve";
+    const decision = reviewDecision(row.review_status, row.validity, row.summary.failed_samples);
+    if (!decision) return;
     setReviewing(row.id);
     setMessage("");
     try {
-      await apiPost(`/reports/${row.id}/review`, { decision });
+      await apiPost(`/reports/${row.id}/review`, decision);
       setRefresh((value) => value + 1);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "审核状态更新失败");
@@ -229,12 +234,13 @@ export function RealReports({ reportId, open }: { reportId?: string; open: (id: 
           </label>
           <button onClick={() => setRefresh(value => value + 1)}><RefreshCw size={14} />刷新</button>
         </div>
+        <p className="muted">打开详情时校验证据。</p>
         {(message || loading) && <p role="status">{message || "报告加载中…"}</p>}
         <div className="table-wrap">
           <table className="reports-table">
             <thead>
               <tr>
-                <th>报告 / 任务</th><th>模型 / 数据集</th><th>结果覆盖</th><th className="report-accuracy">准确率</th>
+                <th>报告 / 任务</th><th>模型 / 数据集</th><th>结果覆盖</th><th className="report-accuracy">归档准确率</th>
                 <th>报告 / 分析状态</th><th>有效历史</th><th>创建人</th><th>创建时间</th><th>更新时间</th><th>操作</th>
               </tr>
             </thead>

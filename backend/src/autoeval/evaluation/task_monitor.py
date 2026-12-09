@@ -88,6 +88,11 @@ def safe_online_badcase(value):
                 detail[key] = safe_scalar(item)
         details.append(detail)
     result = {"enabled": True}
+    if stamp := safe_text(value.get("last_observed_at")):
+        try:
+            result["last_observed_at"] = datetime.fromisoformat(stamp).isoformat()
+        except ValueError:
+            pass
     for key in ONLINE_BADCASE_COUNTERS:
         item = value.get(key)
         result[key] = safe_number(item) if key == "wasted_ms" else (
@@ -212,6 +217,11 @@ def normalize(task, identity, source, observed_at, *, snapshot_kind="live"):
     return {
         "source": source,
         "task_name": identity["task_name"],
+        **(
+            {"finished_sample_ids": task["finished_sample_ids"]}
+            if source == "harbor_result_files" and "finished_sample_ids" in task
+            else {}
+        ),
         "process_id": task.get("process_id")
         if type(task.get("process_id")) is int and task["process_id"] > 0
         else None,
@@ -335,6 +345,21 @@ async def save_observation(sessions, settings, binding_id, task, source, observe
         )
         if binding is None:
             raise ValueError("Monitor binding missing")
+        latest = binding.latest or {}
+        if (
+            kind == "final"
+            and task.get("online_badcase") is None
+            and latest.get("source") == "aisbench_native_predictions"
+            and latest.get("online_badcase")
+        ):
+            # A lifecycle final can only attest to the last native measurement.
+            task = {
+                **task,
+                "online_badcase": {
+                    **latest["online_badcase"],
+                    "last_observed_at": latest["observed_at"],
+                },
+            }
         projection = normalize(task, binding.identity, source, observed_at, snapshot_kind=kind)
         if not accept_observation(binding.latest, projection):
             return binding.latest
@@ -568,15 +593,23 @@ async def archived_log(
 
             if shard_id is None or round_number is None or dataset_key is not None:
                 raise HTTPException(422, "Select a round and shard together")
-            shard = await session.scalar(
-                select(ExecutionShard.id)
-                .join(ExecutionRound, ExecutionRound.id == ExecutionShard.round_id)
-                .where(
-                    ExecutionRound.run_id == run_id,
-                    ExecutionRound.number == round_number,
-                    ExecutionShard.id == shard_id,
+            if round_number == 1:
+                from autoeval.evaluation.models import DatasetExecution
+
+                query = select(DatasetExecution.id).where(
+                    DatasetExecution.run_id == run_id, DatasetExecution.id == shard_id
                 )
-            )
+            else:
+                query = (
+                    select(ExecutionShard.id)
+                    .join(ExecutionRound, ExecutionRound.id == ExecutionShard.round_id)
+                    .where(
+                        ExecutionRound.run_id == run_id,
+                        ExecutionRound.number == round_number,
+                        ExecutionShard.id == shard_id,
+                    )
+                )
+            shard = await session.scalar(query)
             if shard is None:
                 raise HTTPException(404, "Shard not found in this task and round")
             log_filter = UnifiedArtifact.collection_key == f"planning-log:{shard_id}"
@@ -626,6 +659,7 @@ async def archived_log(
                 "content": files[0]["content"],
                 "sha256": files[0]["sha256"],
                 "source": "archived_job_log",
+                "archived_at": artifact.created_at.isoformat(),
             },
             "request_id": request.state.request_id,
         }

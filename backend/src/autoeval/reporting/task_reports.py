@@ -555,6 +555,7 @@ async def publish_follow_up_report(
     report = EvaluationReport(
         run_id=run_id,
         version=max(round_number, max((row.version for row in reports), default=0) + 1),
+        execution_outcome=current.execution_outcome if allow_same_round and current else None,
         execution_round=round_number,
         is_current=True,
         validity=body["validity"],
@@ -809,6 +810,21 @@ async def apply_recovered_state(session, settings, report):
             )
     old_state = run.state
     run.state = "completed"
+    if getattr(report, "execution_outcome", None):
+        from autoeval.evaluation.execution_outcomes import conclusion
+
+        datasets = {
+            section["dataset_key"]: {
+                **conclusion("succeeded", section["summary"]["expected_cases"], 0),
+                "errors": {}, "blocked": [], "diagnostic": None,
+            }
+            for section in body["datasets"]
+        }
+        report.execution_outcome = {
+            **report.execution_outcome,
+            "task": conclusion("completed", sum(d["expected_cases"] for d in datasets.values()), 0),
+            "datasets": datasets,
+        }
     run.projection_version = (
         max(run.projection_version or 0, max((e.seq for e in events), default=0)) + 1
     )

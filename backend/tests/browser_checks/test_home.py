@@ -80,6 +80,7 @@ def home(browser_page):
             params = parse_qs(target.query)
             assert params["limit"] == ["3"] and params["offset"] == ["0"]
             if path == "reports":
+                assert params["evidence_check"] == ["deferred"]
                 assert params["summary_only"] == ["true"] and "task_type" not in params
             else:
                 assert params["include_test"] == ["false"]

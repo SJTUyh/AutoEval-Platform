@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 import { apiGet } from "../../shared/api";
+import { executionStatus } from "../../shared/status";
+import type { Run } from "./types";
 
 type Round = {
+  outcome?: Run["outcome"];
   number: number;
   operation: string;
   state: string | null;
@@ -41,7 +44,7 @@ export function ExecutionRounds({ runId, state, selectJob }: { runId: string; st
     {rounds?.length === 0 && <p>暂无执行轮次。</p>}
     <ol>{rounds?.map(round => <li key={round.number}>
       <strong>第 {round.number} 轮 · {round.target?.cases ? "批量重试" : operations[round.operation] ?? round.operation}</strong>
-      {round.state && <span> · {states[round.state] ?? round.state}</span>}
+      {round.state && <span className={round.outcome?.case_error_count ? "run-status warning" : undefined}> · {executionStatus({ label: states[round.state] ?? round.state, tone: "neutral" }, round.outcome).label}</span>}
       {round.target?.cases && <details><summary>重试 {round.target.cases.length} 个样本</summary>
         <ul className="retry-case-list">{round.target.cases.map(row => <li key={JSON.stringify([row.dataset_key, row.sample_id])}>{row.dataset_key} · {row.sample_id}</li>)}</ul>
       </details>}

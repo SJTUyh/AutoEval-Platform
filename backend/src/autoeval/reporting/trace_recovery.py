@@ -17,6 +17,7 @@ from autoeval.infrastructure.config import get_settings
 from autoeval.infrastructure.db import create_database
 from autoeval.reporting.langfuse_integration import TraceImport, import_configured, intent
 from autoeval.reporting.models import CaseExecutionRecord
+from autoeval.resources.target_versions import frozen_version_id
 
 FILES = {"result.json", "verifier/reward.json", "agent/trajectory.json"}
 
@@ -116,7 +117,7 @@ async def recover(args):
 
                 snapshot = await db.scalar(select(RunSnapshot).where(RunSnapshot.run_id == run_id))
                 target = await db.get(
-                    TargetBinding, uuid.UUID(snapshot.canonical_body["target_id"])
+                    TargetBinding, uuid.UUID(frozen_version_id(snapshot.canonical_body))
                 )
                 model_secret = FileSecretStore(settings.secret_store_path).model_key(
                     target.credential_ref

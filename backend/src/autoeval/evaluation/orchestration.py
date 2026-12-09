@@ -20,6 +20,11 @@ from temporalio import activity
 from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, write_manifest
 from autoeval.catalog.standard_inputs import digest
+from autoeval.evaluation.execution_outcomes import (
+    archive_receipt,
+    archived_records,
+    execution_projection,
+)
 from autoeval.evaluation.isolated_cleanup import reclaim_child
 from autoeval.evaluation.models import (
     CapacityLease,
@@ -58,6 +63,7 @@ from autoeval.planning.planning_transport import (
 )
 from autoeval.reporting.unified_outputs import InvalidUnifiedOutput, archive_output
 from autoeval.resources.models import TargetBinding
+from autoeval.resources.target_versions import frozen_version_id
 
 
 async def keep_heartbeat(callback, awaitable, *, interval_seconds=30):
@@ -194,7 +200,7 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
         for child in initial_children:
             if child.launch_sha256 and isinstance(adapters[child.id], (PlanningRemoteContainer, PlanningDocker)):
                 await keep_heartbeat(heartbeat, asyncio.to_thread(save_launch, settings, run_id, child))
-        target = await session.get(TargetBinding, inputs["target_id"])
+        target = await session.get(TargetBinding, frozen_version_id(inputs))
         secret = FileSecretStore(settings.secret_store_path).model_key(target.credential_ref)
     # A replacement activity rechecks the same recorded job after operator repair.
     archive_attempts = {}
@@ -416,7 +422,10 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                     in {"controlled_job_failed", "native_unified_result_missing_or_ambiguous"}
                     else "native_execution_failed"
                 )
-                summary = {"validity": "failed", "reason": reason}
+                summary = {
+                    "validity": "failed", "reason": reason,
+                    "failure_stage": "结果归档" if reason == "native_unified_result_missing_or_ambiguous" else "测评执行",
+                }
             if frozen.get("task_type") != "performance":
                 summary = with_terminal_progress(
                     summary,
@@ -551,7 +560,7 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                             child,
                             state="failed",
                             finished_at=datetime.now(UTC),
-                            summary={"reason": "SSH execution template changed"},
+                            summary={"reason": "SSH execution template changed", "failure_stage": "环境准备"},
                         )
                         continue
                     try:
@@ -560,7 +569,7 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                     except NodeEnvironmentUnavailable as exc:
                         await update_child(
                             sessions, child, state="failed", finished_at=datetime.now(UTC),
-                            summary={"reason": str(exc), "dispatch_reconciled": True},
+                            summary={"reason": str(exc), "dispatch_reconciled": True, "failure_stage": "环境准备"},
                         )
                         continue
                     except HarborDaemonUnavailable as exc:
@@ -573,7 +582,7 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                             child,
                             state="failed",
                             finished_at=datetime.now(UTC),
-                            summary={"reason": "Harbor private Docker daemon is unavailable"},
+                            summary={"reason": "Harbor private Docker daemon is unavailable", "failure_stage": "环境准备"},
                         )
                         await reclaim_child(sessions, settings, child.id, model=env_model)
                         continue
@@ -599,6 +608,10 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                         "compilation": compilation,
                         "tool": child.payload["tool"],
                         "credential": execution_secret,
+                        **(
+                            {"http_endpoint": frozen["http_endpoint"]}
+                            if frozen.get("http_endpoint") and not route else {}
+                        ),
                         **(
                             {"harbor_dispatch_contract": harbor_contract} if harbor_contract else {}
                         ),
@@ -771,6 +784,7 @@ async def archive_terminal_child(
         except InvalidUnifiedOutput as exc:
             summary = {
                 "validity": "failed",
+                "failure_stage": "结果归档",
                 "reason": f"Unified result validation failed ({exc}). Raw result preserved.",
             }
         if config.get("subcommand") == "llm_accuracy":
@@ -779,17 +793,38 @@ async def archive_terminal_child(
             from autoeval.reporting.task_reports import scored_summary
 
             summary = scored_summary(canonical_manifest(unified), child.payload)
+        receipt = (
+            archive_receipt(child.payload, unified["cases"], state, collected.get("tool_exit_code"))
+            if "expected_cases" in summary else None
+        )
+        warnings = [
+            name for name in ("harbor_evidence_unavailable", "job_output_previews_unavailable")
+            if name in (collected.get("collection_errors") or [])
+        ]
+        if warnings:
+            summary["collection_errors"] = warnings
+        if receipt:
+            summary["execution_receipt"] = receipt
         if collected.get("tool_exit_code", 0) != 0:
             summary = {
                 **summary,
                 "validity": "partial",
                 "tool_exit_code": collected["tool_exit_code"],
-                "diagnostic": collected.get("diagnostic"),
+                "failure_stage": "测评执行",
+                "diagnostic": collected.get("diagnostic") or f"测评工具退出码 {collected['tool_exit_code']}",
             }
         elif collected.get("diagnostic") and summary["validity"] != "complete":
             summary = {**summary, "tool_exit_code": 0, "diagnostic": collected["diagnostic"]}
-        if state == "succeeded" and summary["validity"] != "complete":
-            state = "failed"
+        if state == "succeeded":
+            if not receipt or not receipt["archive_complete"]:
+                state = "failed"
+                summary.setdefault("failure_stage", "结果归档")
+                summary.setdefault("reason", "归档记录与计划样本或原生尝试清单不一致")
+            elif receipt["tool_exit_code"] not in (None, 0):
+                state = "failed"
+        elif state == "failed":
+            summary.setdefault("failure_stage", "测评执行")
+            summary.setdefault("reason", reason or "远端作业执行失败")
     if outputs:
         from autoeval.planning.planning_observations import archive_native
 
@@ -952,6 +987,7 @@ async def finish(sessions, settings, run_id, frozen, children, cancelled, *, rou
                 summary=datasets[0]["summary"] or {},
                 validity="complete"
                 if children[0].state == "succeeded"
+                and (children[0].summary or {}).get("validity") == "complete"
                 and (children[0].summary or {}).get("scoring_status") == "succeeded"
                 else "partial",
             )
@@ -1012,18 +1048,17 @@ async def finish(sessions, settings, run_id, frozen, children, cancelled, *, rou
                 if cancelled:
                     current.cancel_requested_at = run.cancel_requested_at
                     current.cancelled_at = datetime.now(UTC)
-            session.add(
-                EvaluationReport(
-                    run_id=run_id,
-                    version=version, execution_round=number,
-                    validity=result["validity"],
-                    snapshot_sha256=digest(frozen),
-                    summary=result["summary"],
-                    object_key=key,
-                    sha256=digest(result),
-                    execution_origin=frozen["execution_origin"],
-                )
+            report = EvaluationReport(
+                run_id=run_id,
+                version=version, execution_round=number,
+                validity=result["validity"],
+                snapshot_sha256=digest(frozen),
+                summary=result["summary"],
+                object_key=key,
+                sha256=digest(result),
+                execution_origin=frozen["execution_origin"],
             )
+            session.add(report)
         state = (
             "cancelled"
             if cancelled
@@ -1036,7 +1071,12 @@ async def finish(sessions, settings, run_id, frozen, children, cancelled, *, rou
             await session.flush()
             from autoeval.reporting.task_reports import publish_task_report
 
-            await publish_task_report(session, settings, run_id)
+            report = await publish_task_report(session, settings, run_id)
+        if not performance:
+            report.execution_outcome = execution_projection(
+                frozen["inputs"]["tasks"], children, await archived_records(session, run_id),
+                cancelled=cancelled,
+            )
 
 
 def child_view(child):

@@ -15,6 +15,7 @@ from autoeval.reporting.models import UnifiedCollection
 from autoeval.reporting.result_identity import normalize_result_identities
 from autoeval.reporting.unified_outputs import archive_output
 from autoeval.resources.models import TargetBinding
+from autoeval.resources.target_versions import frozen_version_id
 from autoeval_runtime.planning_runtime import attach_harbor_evidence, read_unified_result
 
 
@@ -59,8 +60,9 @@ async def collect_mounted_result(session, settings, run_id, frozen, task):
     env = await session.get(DatasetExecutionEnvironment, child.id)
     if not env or env.host_output_path != job_output_path(run_id, child.id):
         raise ValueError("No matching persisted output path registered")
-    target_id = frozen["inputs"]["target_id"]
-    target = await session.get_one(TargetBinding, target_id)
+    inputs = frozen["inputs"]
+    target_id = inputs["target_id"]
+    target = await session.get_one(TargetBinding, frozen_version_id(inputs))
     model_key = FileSecretStore(settings.secret_store_path).model_key(target.credential_ref)
     route = execution_route(
         settings, run_id, target_id, task["dataset"], ignore_budget=budget_ignored(frozen)

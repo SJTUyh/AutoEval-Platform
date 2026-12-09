@@ -275,7 +275,8 @@ async def test_smoke_preserves_native_verdict_and_missing_results(tmp_path, monk
 
 
 @pytest.mark.skipif(not os.getenv("AE_INFRA_TEST"), reason="Explicit migrated PostgreSQL required")
-async def test_performance_submission_and_report_catalog_postgres(tmp_path, monkeypatch):
+@pytest.mark.parametrize("scenario", ["report_catalog", "service_edit"])
+async def test_performance_submission_postgres(tmp_path, monkeypatch, scenario):
     import httpx
     from sqlalchemy import select
     from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -297,6 +298,7 @@ async def test_performance_submission_and_report_catalog_postgres(tmp_path, monk
             "evaluation_origin": "real",
             "allowed_model_hosts": ["fixture.invalid"],
             "enforce_task_budget": False,
+            "secret_store_path": tmp_path / "secrets",
         }
     )
     app = create_app(settings)
@@ -322,11 +324,13 @@ async def test_performance_submission_and_report_catalog_postgres(tmp_path, monk
                 version = AssetVersion(asset_id=model.id, version="test", metadata_json={})
                 session.add(version)
                 await session.flush()
+                from autoeval.infrastructure.secrets import FileSecretStore
+
                 target = TargetBinding(
                     model_version_id=version.id,
                     base_url="https://fixture.invalid",
                     remote_model="fixture",
-                    credential_ref="0" * 32,
+                    credential_ref=FileSecretStore(settings.secret_store_path).put("fixture-old"),
                 )
                 session.add(target)
                 await session.flush()
@@ -393,6 +397,11 @@ async def test_performance_submission_and_report_catalog_postgres(tmp_path, monk
                 assert (await client.post(endpoint, json=body, headers=headers)).json()["data"][
                     "run_id"
                 ] == str(run)
+                if scenario == "service_edit":
+                    await check_queued_runs_after_edit(
+                        client, sessions, settings, body, run, headers, payload, monkeypatch
+                    )
+                    return
                 changed = {**body, "performance": {**body["performance"], "requests": 2}}
                 assert (
                     await client.post(endpoint, json=changed, headers=headers)
@@ -483,6 +492,79 @@ async def test_performance_submission_and_report_catalog_postgres(tmp_path, monk
                 assert (await client.get(f"{endpoint}/{run}/report")).status_code == 200
         finally:
             await tx.rollback()
+
+async def check_queued_runs_after_edit(client, sessions, settings, body, run_a, headers, preflight, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy import select
+
+    from autoeval.evaluation import orchestration
+    from autoeval.evaluation.inputs import resolve_inputs
+    from autoeval.evaluation.resume_budget import follow_up_target_blocker
+    from autoeval.infrastructure.models import RunSnapshot
+    from autoeval.infrastructure.secrets import FileSecretStore
+    from autoeval.planning.models import PlanningArtifact
+
+    endpoint = "/api/autoeval/v1/evaluation-tasks"
+    service = body["target_id"]
+    store = FileSecretStore(settings.secret_store_path)
+    new_ref = store.put("fixture-new")
+    edited = await client.patch(f"/api/autoeval/v1/target-bindings/{service}", json={
+        "service_name": "edited", "base_url": "https://fixture.invalid/v2",
+        "remote_model": "edited", "credential_ref": new_ref,
+    })
+    assert edited.json()["data"]["id"] == service
+    replay = await client.post(endpoint, json=body, headers=headers)
+    assert replay.json()["data"]["run_id"] == str(run_a)
+    fresh_headers = {"Idempotency-Key": str(uuid.uuid4())}
+    assert (await client.post(endpoint, json=body, headers=fresh_headers)).status_code == 409
+    async with sessions() as session, session.begin():
+        inputs = await resolve_inputs(session, settings, PerformanceTask(**body))
+        session.add(PlanningArtifact(
+            kind="resource", sha256=uuid.uuid4().hex * 2, object_key="fixture-b",
+            payload={**preflight, **inputs},
+        ))
+    accepted = await client.post(endpoint, json=body, headers=fresh_headers)
+    assert accepted.status_code == 202, accepted.text
+    run_b = uuid.UUID(accepted.json()["data"]["run_id"])
+    assert run_a != run_b
+
+    # Rotate just the key again before either worker starts. Both runs are now historical.
+    rotated = await client.patch(f"/api/autoeval/v1/target-bindings/{service}", json={
+        "service_name": "edited", "credential_ref": store.put("fixture-third"),
+    })
+    assert rotated.json()["data"]["id"] == service
+    monkeypatch.setattr(orchestration, "isolated_transport", AsyncMock())
+    resolved_keys = []
+    model_key = FileSecretStore.model_key
+
+    def capture_key(store, reference):
+        resolved_keys.append(model_key(store, reference))
+        return resolved_keys[-1]
+
+    class WorkerInputsLoaded(Exception):
+        pass
+
+    def stop_before_dispatch():
+        raise WorkerInputsLoaded
+
+    monkeypatch.setattr(FileSecretStore, "model_key", capture_key)
+    for run, model, url in [(run_a, "fixture", "https://fixture.invalid"),
+                            (run_b, "edited", "https://fixture.invalid/v2")]:
+        async with sessions() as session:
+            snapshot = await session.scalar(select(RunSnapshot).where(RunSnapshot.run_id == run))
+            frozen = snapshot.canonical_body
+            inputs = frozen["inputs"]
+            assert frozen["target_id"] == inputs["target_id"] == service
+            assert inputs["target"] == {"base_url": url, "model": model}
+            params = inputs["tasks"][0]["compilation"]["config"]["params"]
+            assert (params["url"], params["model"]) == (url, model)
+            assert await follow_up_target_blocker(session, settings, frozen) is None
+            assert new_ref not in json.dumps(frozen)
+        with pytest.raises(WorkerInputsLoaded):
+            await orchestration.execute(sessions, settings, run, heartbeat=stop_before_dispatch)
+    assert resolved_keys == ["fixture-old", "fixture-new"]
+
 
 @pytest.mark.skipif(os.name != "posix", reason="The performance executor runs in a Linux container")
 def test_performance_job_records_redacted_combined_output(tmp_path, monkeypatch):

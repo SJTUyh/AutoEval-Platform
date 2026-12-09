@@ -35,6 +35,8 @@ build)
 check|apply)
   cd "$REL"
   : "${SUMS_SHA256:?trusted digest of SHA256SUMS required}" "${API_CONTAINER:?existing API container required}"
+  exec 8>".platform-release.lock"
+  flock -n 8 || die "Release directory in use"
   echo "$SUMS_SHA256  SHA256SUMS" | sha256sum -c -
   sha256sum -c SHA256SUMS
   test "$(cat source-revision)" = "$rev" || die "Release revision mismatch"
@@ -49,6 +51,16 @@ check|apply)
   exec 9>"$wd/.platform-update.lock"
   flock -n 9 || die "Another platform update is active"
   old=(docker compose --project-directory "$wd" -p "$project")
+  envfiles=$(label project.environment_file)
+  if [[ -n $envfiles && $envfiles != "<no value>" ]]; then
+    IFS=, read -ra envpaths <<< "$envfiles"
+    for f in "${envpaths[@]}"; do
+      [[ $f = /* ]] || f="$wd/$f"
+      [[ -r $f ]] || die "Compose environment file unavailable: $f"
+      old+=(--env-file "$f")
+    done
+  fi
+  [[ -n $files && $files != "<no value>" ]] || die "Missing Compose file list"
   IFS=, read -ra paths <<< "$files"
   override="$REL/platform.override.json"
   for f in "${paths[@]}"; do test -r "$f"; if [[ $f != "$override" ]]; then old+=(-f "$f"); fi; done
@@ -87,6 +99,12 @@ PY
   : "${BACKUP_DIR:?new absolute backup directory required}"
   [[ $BACKUP_DIR = /* ]] || die "Use an absolute backup directory"
   mkdir -m 700 "$BACKUP_DIR"
+  printf '%s\n' "${paths[@]}" > "$BACKUP_DIR/prior-compose-files.txt"
+  prior_ids=$("${old[@]}" ps -q)
+  [[ -n $prior_ids ]] || die "No running Compose services to record"
+  while IFS= read -r id; do
+    docker inspect -f '{{.Name}} {{.Image}}' "$id"
+  done <<< "$prior_ids" > "$BACKUP_DIR/prior-images.txt"
   "${old[@]}" stop gateway "${apps[@]}"
   "${old[@]}" exec -T postgres pg_dump -U "${DB_USER:-autoeval}" -d "${DB_NAME:-autoeval}" -Fc > "$BACKUP_DIR/business.dump"
   "${old[@]}" exec -T postgres pg_restore -l < "$BACKUP_DIR/business.dump" > "$BACKUP_DIR/contents.txt"

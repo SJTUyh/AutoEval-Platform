@@ -44,7 +44,7 @@ def job_stream(adapter, folder, secrets):
         EXPORT,
         folder,
         getattr(adapter, "host_output_path", "") or "",
-        json.dumps([hashlib.sha256(s).hexdigest() for s in secrets]),
+        json.dumps([hashlib.sha256(s.encode()).hexdigest() for s in secrets if s is not None]),
     ]
     if isinstance(adapter, PlanningDocker):
         with subprocess.Popen(
@@ -130,7 +130,8 @@ def save_archive(settings, adapter, folder, run_id, job, secrets):
     prefix = f"workspaces/{run_id}/{job.id}/"
     files = {}
     encoded = sorted({s.encode() for s in secrets if s}, key=len, reverse=True)
-    with closing(storage(settings)) as client, job_stream(adapter, folder, encoded) as source:
+    # A keyless job still has a verifiable fingerprint. Only nonempty keys need text redaction.
+    with closing(storage(settings)) as client, job_stream(adapter, folder, secrets) as source:
         with tarfile.open(fileobj=source, mode="r|") as archive:
             for member in archive:
                 path = member.name

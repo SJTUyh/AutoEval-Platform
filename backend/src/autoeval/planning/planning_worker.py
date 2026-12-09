@@ -39,7 +39,9 @@ from autoeval.planning.preflight_slots import (
 )
 from autoeval.reporting.case_history import CaseExecutionRecord
 from autoeval.resources.models import TargetBinding
-from autoeval.resources.targets import validate_target_url
+from autoeval.resources.target_versions import frozen_version_id, snapshot_pin
+from autoeval.resources.targets import execution_url
+from autoeval_runtime.native_predictions import supports_online_badcase
 from autoeval_runtime.planning_runtime import blocking_detail
 
 
@@ -328,6 +330,15 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
             }
         else:
             snapshot = await adapter.preflight(checks)
+        tasks_by_id = {item["task_id"]: item for item in inputs["tasks"]}
+        for check in snapshot.get("dataset_checks", []):
+            item = tasks_by_id.get(check.get("task_id"))
+            check["online_badcase_supported"] = bool(
+                item
+                and not check["blocking_reasons"]
+                and check.get("tool_revision") == item["tool"]["revision"]
+                and supports_online_badcase(item["tool"], item["compilation"]["config"])
+            )
         payload = {**inputs, **snapshot}
         async with sessions() as session, session.begin():
             saved = await artifact(
@@ -473,8 +484,8 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
             maximum = resource.get("max_probe_concurrency")
             if not isinstance(maximum, int) or max(inputs["concurrency"]) > maximum:
                 raise ProbePreflightBlocked("探测并发超过资源允许范围，未提交模型请求")
-        target = await session.get(TargetBinding, inputs["target_id"])
-        validate_target_url(target, settings)
+        target = await session.get(TargetBinding, frozen_version_id(inputs))
+        execution_url(target, settings.allowed_model_hosts)
         spec = {
             "kind": "planner_probe",
             "credential": FileSecretStore(settings.secret_store_path).model_key(target.credential_ref),
@@ -532,6 +543,7 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
                 "throughput",
                 {
                     **{k: inputs[k] for k in ("target_id", "resource_id", "resource_kind")},
+                    **snapshot_pin(inputs),
                     "curve": result["result"]["curve"],
                     "source": "probe",
                     "measured_at": datetime.now(UTC).isoformat(),

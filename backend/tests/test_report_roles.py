@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
+from botocore.client import BaseClient
 from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy import delete, select
 
@@ -68,7 +69,7 @@ async def _cleanup_user(sessions, user_id):
         await session.commit()
 
 
-async def _make_report_with_evidence(sessions, settings) -> EvaluationReport:
+async def _make_report_with_evidence(sessions, settings, validity="complete") -> EvaluationReport:
     """为审核专项创建专用 run/snapshot/report 与 S3 证据。
 
     不选取开发库中的真实待审报告：approve/revoke 只作用于本用例自己的数据，
@@ -83,7 +84,7 @@ async def _make_report_with_evidence(sessions, settings) -> EvaluationReport:
         "snapshot_sha256": snapshot_sha,
         "execution_origin": "real",
         "summary": {},
-        "validity": "complete",
+        "validity": validity,
     }
     raw = json.dumps(body)
     object_key = f"test/report-roles/{uuid_lib.uuid4().hex}.json"
@@ -113,7 +114,7 @@ async def _make_report_with_evidence(sessions, settings) -> EvaluationReport:
         )
         report = EvaluationReport(
             run_id=run_id,
-            validity="complete",
+            validity=validity,
             snapshot_sha256=snapshot_sha,
             summary={},
             object_key=object_key,
@@ -196,7 +197,8 @@ async def test_report_visibility_consistent_across_entrances_live(isolated_datab
         await engine.dispose()
 
 
-async def test_report_review_requires_admin_and_keeps_state_live(isolated_database_url):
+@pytest.mark.parametrize("validity", ["complete", "partial"])
+async def test_report_review_requires_admin_and_keeps_state_live(isolated_database_url, validity):
     """普通用户审核报告 → 403 且状态不变；管理员对专项自建报告的审核与撤销均生效。"""
     settings = _settings(
         auth_mode="oauth", oauth_enabled_providers=[], database_url=isolated_database_url
@@ -208,7 +210,7 @@ async def test_report_review_requires_admin_and_keeps_state_live(isolated_databa
     report: EvaluationReport | None = None
     try:
         # 使用本用例自己的报告与证据，绝不把开发库真实待审报告改为 revoked
-        report = await _make_report_with_evidence(sessions, settings)
+        report = await _make_report_with_evidence(sessions, settings, validity)
         # 普通用户无权审核：403，状态保持 pending
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
@@ -233,15 +235,26 @@ async def test_report_review_requires_admin_and_keeps_state_live(isolated_databa
             base_url="http://test",
             cookies={"ae_session": str(admin_session)},
         ) as client:
+            if validity == "partial":
+                denied = await client.post(f"/api/autoeval/v1/reports/{report.id}/review", json={"decision": "approve"})
+                assert denied.status_code == 409
             approved = await client.post(
                 f"/api/autoeval/v1/reports/{report.id}/review",
-                json={"decision": "approve", "note": "评审验收通过"},
+                json={"decision": "approve", "note": "评审验收通过", "accept_partial": validity == "partial"},
             )
         if approved.status_code == 409 and "verified" in str(approved.json()):
             pytest.skip("对象存储证据校验未通过，管理员审核无法在当前环境生效")
         assert approved.status_code == 200
         assert approved.json()["data"]["review_status"] == "approved"
         assert approved.json()["data"]["reviewed_by"] == f"github:{admin.login}"
+        from autoeval.infrastructure.audit import AuditEvent
+
+        async with sessions() as session:
+            event = await session.scalar(select(AuditEvent).where(
+                AuditEvent.resource_id == str(report.id), AuditEvent.action == "report.review.approve"
+            ))
+            assert event.details["accepted_partial"] is (validity == "partial")
+            assert (await session.get(EvaluationReport, report.id)).validity == validity
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
             base_url="http://test",
@@ -323,3 +336,67 @@ async def test_workbench_governance_requires_admin_live(isolated_database_url):
         await _cleanup_user(sessions, regular.id)
         await _cleanup_user(sessions, admin.id)
         await engine.dispose()
+
+
+async def test_deferred_pages_and_live_review(isolated_database_url, monkeypatch):
+    settings = _settings(auth_mode="oauth", oauth_enabled_providers=[], database_url=isolated_database_url)
+    app = _make_app(settings)
+    sessions = app.state.sessions
+    admin, cookie = await _make_user(sessions, "admin")
+    reports = []
+    path = "/api/autoeval/v1/reports"
+    try:
+        for _ in range(2):
+            reports.append(await _make_report_with_evidence(sessions, settings))
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test",
+            cookies={"ae_session": str(cookie)},
+        ) as client:
+            params = {"model": "report-role-fixture", "limit": 1, "summary_only": "true"}
+            pages = []
+            for offset in (0, 1):
+                live = (await client.get(path, params={**params, "offset": offset})).json()
+                assert live["data"][0]["evidence_status"] == "verified"
+                pages.append(live)
+            with monkeypatch.context() as patch:
+                def unexpected_s3(*args, **kwargs):
+                    pytest.fail("Deferred catalog contacted object storage")
+                patch.setattr(BaseClient, "_make_api_call", unexpected_s3)
+                for offset in (0, 1, 0):
+                    page = (await client.get(path, params={
+                        **params, "offset": offset, "evidence_check": "deferred",
+                    })).json()
+                    for key in ("total", "filters", "next_offset"):
+                        assert page[key] == pages[offset][key]
+                    row = page["data"][0]
+                    assert row["evidence_status"] == "not_checked"
+                    for key in ("id", "summary", "validity", "dataset_key", "review_status"):
+                        assert row[key] == pages[offset]["data"][0][key]
+                for invalid in ({"evidence_check": "deferred"}, {"evidence_check": "typo"}):
+                    assert (await client.get(path, params=invalid)).status_code == 422
+
+            report = reports[0]
+            detail = f"{path}/{report.id}"
+            s3 = storage(settings)
+            try:
+                s3.put_object(Bucket=settings.s3_bucket, Key=report.object_key, Body=b"{}")
+                for status, message in [
+                    ("invalid", "完整性校验失败"), ("missing", "归档缺失"), ("unavailable", "暂时无法读取")
+                ]:
+                    if status == "missing":
+                        s3.delete_object(Bucket=settings.s3_bucket, Key=report.object_key)
+                    elif status == "unavailable":
+                        monkeypatch.setattr(settings, "s3_endpoint", "http://127.0.0.1:1")
+                    response = (await client.get(detail)).json()["data"]
+                    assert response["evidence_status"] == status
+                    assert response["review_status"] == "pending"
+                    denied = await client.post(detail + "/review", json={"decision": "approve"})
+                    assert denied.status_code == 409 and message in denied.json()["error"]["message"]
+            finally:
+                monkeypatch.undo()
+                s3.close()
+    finally:
+        for report in reports:
+            await _cleanup_report(sessions, settings, report)
+        await _cleanup_user(sessions, admin.id)
+        await app.state.engine.dispose()

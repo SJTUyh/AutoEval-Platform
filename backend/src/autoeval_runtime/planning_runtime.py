@@ -758,6 +758,7 @@ def validate_spec(spec):
             "case_contract",
             "harbor_dispatch_contract",
             "skip_aisbench_warmup",
+            "http_endpoint",
         } or not {
             "kind",
             "compilation",
@@ -862,7 +863,7 @@ def controlled_failure_reason(spec, exc):
 def read_unified_result(output, credential):
     candidates = list(output.rglob("unified_result.json"))
     if len(candidates) != 1 or candidates[0].is_symlink() or not candidates[0].is_file():
-        raise ValueError("Exactly one regular unified_result.json required")
+        raise ValueError("Exactly one unified_result.json required")
     with candidates[0].open("rb") as stream:
         raw = stream.read(16 * 1024 * 1024 + 1)
     if len(raw) > 16 * 1024 * 1024:
@@ -1111,18 +1112,55 @@ def scope_harbor_compose(folder, environment):
     environment["PATH"] = str(wrapper_dir) + os.pathsep + environment.get("PATH", "")
 
 
-class OnlineBadcaseObserver:
-    """Incrementally read ``online_badcase`` tags for the frozen accuracy slice.
+def summarize_online_badcase(found, contract):
+    """Summarize the same frozen predictions used for the progress count."""
+    details = deque(maxlen=20)
+    hits = aborted = max_out_len_hits = wasted_chars = wasted_ms_samples = 0
+    wasted_ms = 0
+    for tool_id, (row, _) in found.items():
+        tag = row.get("online_badcase")
+        if not isinstance(tag, dict):
+            continue
+        hits += 1
+        aborted += tag.get("aborted") is True
+        max_out_len_hits += tag.get("max_out_len_hit") is True
+        wasted_chars += wasted_badcase_chars(tag)
+        duration = tag.get("wasted_ms")
+        if type(duration) in (int, float) and 0 <= duration < float("inf"):
+            wasted_ms += duration
+            wasted_ms_samples += 1
+        details.append(badcase_detail(contract["sample_ids"][tool_id], str(row["id"]), tag))
+    return {
+        "enabled": True,
+        "hits": hits,
+        "aborted": aborted,
+        "max_out_len_hits": max_out_len_hits,
+        "wasted_chars": wasted_chars,
+        "wasted_ms": round(wasted_ms, 1) if wasted_ms_samples else None,
+        "wasted_ms_samples": wasted_ms_samples,
+        "details": list(details),
+    }
 
-    Only records from the contracted dataset and the frozen tool cases are
-    counted: native slice indices are mapped back to the frozen sample
-    identifiers, so a ``[4:6]`` slice reports the same samples as the manifest.
-    The observer is read-only and bounded: it never raises into the execution
-    loop, never touches model requests, and keeps only the most recent hits.
-    """
 
-    DETAIL_LIMIT = 20
-    DETAIL_FIELDS = (
+def wasted_badcase_chars(badcase):
+    total = badcase.get("total_chars")
+    detected = badcase.get("detected_at_chars")
+    if (
+        isinstance(total, int)
+        and not isinstance(total, bool)
+        and isinstance(detected, int)
+        and not isinstance(detected, bool)
+    ):
+        return max(0, total - detected)
+    repeat = badcase.get("repeat_chars")
+    return max(0, repeat) if type(repeat) is int else 0
+
+
+def badcase_detail(sample_id, native_id, badcase):
+    detail = {"case_id": sample_id[:64]}
+    if native_id != sample_id:
+        detail["native_case_id"] = native_id[:64]
+    for key in (
         "reason",
         "period",
         "detected_at_chars",
@@ -1131,158 +1169,18 @@ class OnlineBadcaseObserver:
         "wasted_ms",
         "aborted",
         "max_out_len_hit",
-    )
-
-    def __init__(self, output, contract):
-        self.output = Path(output)
-        self.model_abbr = str(contract["model_abbr"])
-        self.dataset_abbr = str(contract["dataset_abbr"])
-        self.sample_ids = dict(contract["sample_ids"])
-        # Native index -> frozen tool case id; absent when the slice starts at 0.
-        self.slice_map = dict(contract.get("slice_index_to_tool_id") or {})
-        self._files = {}
-        self._seen = set()
-        self._details = deque(maxlen=self.DETAIL_LIMIT)
-
-    def poll(self):
-        # AISBench writes into a timestamped run directory below the work dir.
-        directories = sorted(
-            path
-            for path in self.output.rglob(self.model_abbr)
-            if path.is_dir() and path.parent.name == "predictions"
-        )
-        for directory in directories:
-            for path in sorted(directory.glob("*.jsonl")):
-                if path.is_symlink() or not path.is_file():
-                    continue
-                self._read(path)
-        totals = {
-            "hits": 0,
-            "aborted": 0,
-            "max_out_len_hits": 0,
-            "wasted_chars": 0,
-            "wasted_ms": 0,
-            "wasted_ms_samples": 0,
-        }
-        for state in self._files.values():
-            for key in totals:
-                totals[key] += state[key]
-        if not totals["wasted_ms_samples"]:
-            # No record carried a duration; report absence instead of a fake zero.
-            totals["wasted_ms"] = None
-        else:
-            totals["wasted_ms"] = round(totals["wasted_ms"], 1)
-        return {
-            "enabled": True,
-            **totals,
-            "details": list(self._details),
-        }
-
-    def _new_state(self):
-        return {
-            "offset": 0,
-            "hits": 0,
-            "aborted": 0,
-            "max_out_len_hits": 0,
-            "wasted_chars": 0,
-            "wasted_ms": 0,
-            "wasted_ms_samples": 0,
-        }
-
-    def _reset(self):
-        """A rewritten predictions file invalidates offsets and dedupe state."""
-        self._files = {}
-        self._seen = set()
-        self._details.clear()
-
-    def _read(self, path):
-        key = str(path)
-        try:
-            size = path.stat().st_size
-        except OSError:
-            return
-        state = self._files.setdefault(key, self._new_state())
-        offset = state["offset"]
-        if size < offset:
-            self._reset()
-            state = self._files.setdefault(key, self._new_state())
-            offset = 0
-        if size == offset:
-            return
-        try:
-            with path.open("rb") as handle:
-                handle.seek(offset)
-                raw = handle.read(size - offset)
-        except OSError:
-            return
-        # Keep a trailing partial record for the next poll.
-        cut = raw.rfind(b"\n")
-        if cut < 0:
-            return
-        state["offset"] = offset + cut + 1
-        for line in raw[: cut + 1].splitlines():
-            if not line.strip():
-                continue
-            try:
-                row = json.loads(line)
-            except (ValueError, UnicodeError):
-                continue
-            if not isinstance(row, dict):
-                continue
-            badcase = row.get("online_badcase")
-            if not isinstance(badcase, dict):
-                continue
-            if row.get("data_abbr") != self.dataset_abbr:
-                continue
-            native_id = str(row.get("id"))
-            sample_id = self.sample_ids.get(self.slice_map.get(native_id, native_id))
-            if sample_id is None:
-                continue
-            if sample_id in self._seen:
-                continue
-            self._seen.add(sample_id)
-            state["hits"] += 1
-            if badcase.get("aborted") is True:
-                state["aborted"] += 1
-            if badcase.get("max_out_len_hit") is True:
-                state["max_out_len_hits"] += 1
-            state["wasted_chars"] += self._wasted_chars(badcase)
-            wasted_ms = badcase.get("wasted_ms")
-            if isinstance(wasted_ms, (int, float)) and not isinstance(wasted_ms, bool):
-                state["wasted_ms"] += max(0, wasted_ms)
-                state["wasted_ms_samples"] += 1
-            self._details.append(self._detail(sample_id, native_id, badcase))
-
-    @staticmethod
-    def _wasted_chars(badcase):
-        total = badcase.get("total_chars")
-        detected = badcase.get("detected_at_chars")
-        if (
-            isinstance(total, int)
-            and not isinstance(total, bool)
-            and isinstance(detected, int)
-            and not isinstance(detected, bool)
-        ):
-            return max(0, total - detected)
-        repeat = badcase.get("repeat_chars")
-        return repeat if isinstance(repeat, int) and not isinstance(repeat, bool) else 0
-
-    def _detail(self, sample_id, native_id, badcase):
-        detail = {"case_id": sample_id[:64]}
-        if native_id != sample_id:
-            detail["native_case_id"] = native_id[:64]
-        for key in self.DETAIL_FIELDS:
-            value = badcase.get(key)
-            if key in {"aborted", "max_out_len_hit"}:
-                if isinstance(value, bool):
-                    detail[key] = value
-            elif isinstance(value, bool):
-                continue
-            elif isinstance(value, int) or (key == "wasted_ms" and isinstance(value, float)):
+    ):
+        value = badcase.get(key)
+        if key in {"aborted", "max_out_len_hit"}:
+            if isinstance(value, bool):
                 detail[key] = value
-            elif isinstance(value, str):
-                detail[key] = value[:64]
-        return detail
+        elif isinstance(value, bool):
+            continue
+        elif isinstance(value, int) or (key == "wasted_ms" and isinstance(value, float)):
+            detail[key] = value
+        elif isinstance(value, str):
+            detail[key] = value[:64]
+    return detail
 
 
 def capture_tool_log(proc, log, credential, publish):
@@ -1491,7 +1389,9 @@ def execute(folder, spec):
                 # Harbor also consumes the model name before constructing the installed agent.
                 if params.get("model_names"):
                     params["model_names"] = [
-                        f"openai/{name}" if name and "/" not in name else name
+                        # A served model ID may itself be an absolute weights path.
+                        # LiteLLM strips only the provider prefix before the request.
+                        f"openai/{name}" if name and ("/" not in name or name.startswith("/")) else name
                         for name in params["model_names"]
                     ]
                 environment["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
@@ -1537,8 +1437,12 @@ def execute(folder, spec):
             hostname = urlsplit(endpoint).hostname
             import ipaddress
 
-            if not hostname or not ipaddress.ip_address(hostname).is_private:
-                raise ValueError("Plain HTTP is limited to the private budget proxy")
+            try:
+                private_address = ipaddress.ip_address(hostname).is_private
+            except ValueError:
+                private_address = False
+            if not hostname or not (private_address or endpoint.rstrip("/") == spec.get("http_endpoint")):
+                raise ValueError("Plain HTTP requires the approved local model endpoint or a private proxy")
             bypass = ",".join(filter(None, [environment.get("NO_PROXY", ""), hostname]))
             environment["NO_PROXY"] = environment["no_proxy"] = bypass
             if config.get("subcommand") == "harbor_agent":
@@ -1552,26 +1456,16 @@ def execute(folder, spec):
                 [str(compatibility), str(Path(__file__).parent), environment.get("PYTHONPATH", "")]
             )
         )
-        generation_kwargs = config["params"].get("generation_kwargs")
-        observer = (
-            OnlineBadcaseObserver(output, contract)
-            if config.get("subcommand") == "llm_accuracy"
-            and isinstance(generation_kwargs, dict)
-            and generation_kwargs.get("online_badcase")
-            and contract
-            else None
-        )
+        from native_predictions import collect, online_badcase_enabled, selected
+
+        badcase_enabled = online_badcase_enabled(spec["tool"], config)
         progress = {
             "job_id": folder.name,
             "stage": "tool_running",
             "observed_at": datetime.now(UTC).isoformat(),
         }
-        if observer is not None:
-            progress["online_badcase"] = observer.poll()
         (folder / "progress.json").write_text(json.dumps(progress))
         import time
-
-        from native_predictions import collect, selected
 
         start = datetime.now(UTC).timestamp()
         with (folder / "tool.log").open("wb") as log:
@@ -1583,17 +1477,11 @@ def execute(folder, spec):
 
             def publish(final=False):
                 value = dict(progress, observed_at=datetime.now(UTC).isoformat())
-                if observer is not None:
-                    try:
-                        value["online_badcase"] = observer.poll()
-                    except (OSError, ValueError, UnicodeError):
-                        value["online_badcase"] = {
-                            "enabled": True,
-                            "collection_error": "online_badcase_observation_failed",
-                        }
                 if contract:
                     try:
                         found = selected(collect(output, contract), contract)
+                        if badcase_enabled:
+                            value["online_badcase"] = summarize_online_badcase(found, contract)
                         value.update(
                             finish_count=len(found),
                             total_count=len(contract["case_ids"]),
@@ -1625,8 +1513,17 @@ def execute(folder, spec):
             diagnostic = diagnostic.replace(key, "[REDACTED]")
         result, size = read_unified_result(output, key)
         restore_accuracy_indices(result, contract)
+        collection_errors = []
         if config.get("subcommand") == "harbor_agent":
-            attach_harbor_evidence(output, result, max(0, 12 * 1024 * 1024 - size), key)
+            try:
+                attach_harbor_evidence(output, result, max(0, 12 * 1024 * 1024 - size), key)
+            except OSError:
+                collection_errors.append("harbor_evidence_unavailable")
+        try:
+            outputs = job_outputs(folder, key)
+        except OSError:
+            outputs = []
+            collection_errors.append("job_output_previews_unavailable")
         native_files = collect(output, contract) if contract else []
         if completed.returncode:
             result_diagnostic = diagnostic
@@ -1639,7 +1536,8 @@ def execute(folder, spec):
             result_diagnostic = None
         return {
             "unified_result": result,
-            "job_outputs": job_outputs(folder, key),
+            "job_outputs": outputs,
+            **({"collection_errors": collection_errors} if collection_errors else {}),
             "native_files": native_files,
             "case_contract": contract,
             "tool_exit_code": completed.returncode,
@@ -1647,7 +1545,11 @@ def execute(folder, spec):
         }
     except Exception:
         # A tool can leave completed trials without producing a valid unified result.
-        if outputs := job_outputs(folder, key):
+        try:
+            outputs = job_outputs(folder, key)
+        except OSError:
+            outputs = []
+        if outputs:
             with tempfile.NamedTemporaryFile(mode="w", dir=folder, delete=False) as stream:
                 json.dump({"job_outputs": outputs}, stream)
             Path(stream.name).replace(folder / "result.json")

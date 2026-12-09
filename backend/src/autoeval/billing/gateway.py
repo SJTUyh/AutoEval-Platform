@@ -22,7 +22,8 @@ from autoeval.infrastructure.db import create_database
 from autoeval.infrastructure.models import EvaluationRun
 from autoeval.infrastructure.secrets import FileSecretStore
 from autoeval.resources.models import TargetBinding
-from autoeval.resources.targets import validate_target_url
+from autoeval.resources.target_versions import frozen_version_id
+from autoeval.resources.targets import execution_url
 
 
 async def forward_once(request, client, url, key, body):
@@ -147,9 +148,12 @@ def create_gateway(config_path):
                 or grant["dataset"] not in {t["dataset"] for t in inputs.get("tasks", [])}
             ):
                 raise HTTPException(403, "run_grant_mismatch")
-            target = await db.get(TargetBinding, uuid.UUID(grant["target_id"]))
+            identity = job.target_snapshot if grant["section"] == "analysis" else inputs
+            if identity.get("target_id") != grant["target_id"]:
+                raise HTTPException(403, "run_grant_mismatch")
+            target = await db.get(TargetBinding, uuid.UUID(frozen_version_id(identity)))
             binding = await db.scalar(
-                select(TargetBilling).where(TargetBilling.target_id == target.id)
+                select(TargetBilling).where(TargetBilling.target_id == uuid.UUID(grant["target_id"]))
             )
             price = await db.get(ModelPrice, binding.price_id)
             if (
@@ -159,7 +163,7 @@ def create_gateway(config_path):
                 raise HTTPException(403, "model_or_budget_mismatch")
             rates, base, credential_ref = (
                 {**price.rates, "price_id": str(price.id), "source_sha256": price.source_sha256},
-                validate_target_url(target, settings),
+                execution_url(target, settings.allowed_model_hosts),
                 target.credential_ref,
             )
         request_key = hashlib.sha256(
